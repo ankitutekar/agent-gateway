@@ -5,13 +5,21 @@ description = "Governance gateway for AI agents on Azure: identity, policy, guar
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.4",
+]
+
+[project.scripts]
+agent-gateway = "agent_gateway.cli:main"
 
 [dependency-groups]
 dev = [
+    "jsonschema==4.26.0",
     "pyright==1.1.414",
     "pytest==9.1.1",
     "ruff==0.17.0",
+    "types-pyyaml==6.0.12.20261122",
 ]
 
 [build-system]
@@ -43,7 +51,7 @@ select = [
 
 [tool.pyright]
 include = ["src", "tests", ".claude/hooks"]
-extraPaths = ["src", ".claude/hooks"]
+extraPaths = ["src", "tests", ".claude/hooks"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 venvPath = "."

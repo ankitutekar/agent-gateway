@@ -1,0 +1,43 @@
+# What each agent gets (the registry). Written by the platform; the gateway enforces only this.
+# Example for contract v0: the identity IDs are placeholders, not real Entra objects.
+# Anything not listed here is refused (default deny).
+apiVersion: agent-gateway/v0
+kind: AgentRegistry
+agents:
+  - agent_id: sre-agent
+    status: active
+    sponsor: maintainer
+    identity:
+      agent_identity_id: 00000000-0000-0000-0000-000000000001
+      blueprint_id: 00000000-0000-0000-0000-0000000000b1
+
+    tools:
+      - server: sre-tools
+        name: query_logs
+        approval: none
+      - server: sre-tools
+        name: get_metrics
+        approval: none
+      - server: sre-tools
+        name: list_recent_deploys
+        approval: none
+      - server: sre-tools
+        name: search_runbooks
+        approval: none
+      - server: sre-tools
+        name: restart_app
+        approval: required
+        args:
+          app:
+            one_of: [target-app]
+
+    # Only the zero-data-retention route is granted for now: a grant may be narrower
+    # than the request, never wider without a reviewer noticing.
+    models:
+      - id: anthropic/claude-sonnet-5.5
+        provider: amazon-bedrock
+        zdr: true
+
+    budget:
+      max_tokens_per_run: 50000
+      max_cost_usd_per_day: 1.0
