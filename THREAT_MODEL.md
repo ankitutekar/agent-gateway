@@ -12,6 +12,8 @@ It describes the **target system** (Phases 1–6), not only what exists today. P
 
 **In scope:** the gateway, the SRE agent, the access-request agent, their tool servers, the target app they operate on, and the Azure and Microsoft Graph resources those tools touch.
 
+> **Scope change, 2026-12-01 ([ADR 0009](docs/adr/0009-one-agent-for-now.md)):** the access-request agent is dropped for now; the project builds the SRE agent only. Its threats are **parked, not deleted**, so they come back if the agent does: T02, T03, T04, T05, T07, T27 and accepted risk R05. The approval threats T08–T13 stay in scope and now apply to the SRE agent's write actions; their controls move from step 4.4 to step 5.3. Microsoft Graph is out of scope while this holds. The rest of this document is unchanged until the next full revision.
+
 **Out of scope for v1:**
 
 - The coding agent used to build this project, and CI. They have their own controls (ADR 0004, repository rulesets, secret scanning).
@@ -315,3 +317,4 @@ Threats we choose not to fix in this project, each with the reason and what keep
 |---|---|
 | 2026-10-23 | v1 draft: scope, assets, actors, entry points, trust boundaries, data-flow diagram |
 | 2026-11-15 | v1 draft: threats T01–T34, coverage checks, accepted risks R01–R07 |
+| 2026-12-01 | Scope note (ADR 0009): access-agent threats parked; approval threats now cover SRE write actions (step 5.3) |

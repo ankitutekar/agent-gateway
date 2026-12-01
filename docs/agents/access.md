@@ -1,5 +1,7 @@
 # Access-request agent: scope
 
+> **Parked 2026-12-01 ([ADR 0009](../adr/0009-one-agent-for-now.md)).** The project builds one agent, the SRE agent, for now. This document is kept for reference, in case a second agent returns; nothing in it is being built.
+
 Version 1 · step 1.1 · 2026-11-15. Moves to the `access-agent` repo when it is created (Phase 4).
 
 This is the agent's first governance document: what it is for, what it may and may not do, and how we judge it. The gateway's registry (1.4, 3.3) and the threat model ([`THREAT_MODEL.md`](../../THREAT_MODEL.md)) are checked against it.
