@@ -8,6 +8,7 @@ A framework-agnostic governance gateway for AI agents on Azure. Agents hold no c
 
 - [Threat model](THREAT_MODEL.md) (each threat with its planned control, test and step)
 - [Agent scope docs](docs/agents/): what each agent may and must never do
+- [Contracts](contracts/v0/): the agent manifest (what an agent asks for) and the registry (what it gets), with JSON Schemas and examples
 - [Architecture decision records](docs/adr/)
 - [Advent of Agents Season 3 mapping](docs/season3-mapping.md) (each lesson, its Azure counterpart and the step that covers it)
 
