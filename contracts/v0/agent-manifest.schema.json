@@ -1,0 +1,180 @@
+{
+  "$defs": {
+    "ArgConstraint": {
+      "additionalProperties": false,
+      "description": "Narrows one tool argument. v0 has one kind: an allow-list of exact values.",
+      "properties": {
+        "one_of": {
+          "description": "The only values allowed.",
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "One Of",
+          "type": "array"
+        }
+      },
+      "required": [
+        "one_of"
+      ],
+      "title": "ArgConstraint",
+      "type": "object"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_cost_usd_per_day": {
+          "exclusiveMinimum": 0,
+          "title": "Max Cost Usd Per Day",
+          "type": "number"
+        },
+        "max_tokens_per_run": {
+          "exclusiveMinimum": 0,
+          "title": "Max Tokens Per Run",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_tokens_per_run",
+        "max_cost_usd_per_day"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "ModelAccess": {
+      "additionalProperties": false,
+      "description": "One model route: a model at one provider, with its data policy (ADR 0008).",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9-]+/[a-z0-9.:-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "provider": {
+          "description": "OpenRouter provider slug, e.g. \"anthropic\".",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "title": "Provider",
+          "type": "string"
+        },
+        "zdr": {
+          "default": false,
+          "description": "Require zero data retention at the provider.",
+          "title": "Zdr",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "provider"
+      ],
+      "title": "ModelAccess",
+      "type": "object"
+    },
+    "ToolAccess": {
+      "additionalProperties": false,
+      "description": "One tool, named by its MCP server and its name on that server.",
+      "properties": {
+        "approval": {
+          "description": "Whether a human must approve each call. No default: say it explicitly.",
+          "enum": [
+            "required",
+            "none"
+          ],
+          "title": "Approval",
+          "type": "string"
+        },
+        "args": {
+          "description": "Allow-lists for some arguments. Arguments not listed are unconstrained.",
+          "patternProperties": {
+            "^[A-Za-z0-9_-]{1,64}$": {
+              "$ref": "#/$defs/ArgConstraint"
+            }
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "name": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "server": {
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "title": "Server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "name",
+        "approval"
+      ],
+      "title": "ToolAccess",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What an agent asks for. Written by the agent's team; lives in the agent's repo.",
+  "properties": {
+    "agent_id": {
+      "pattern": "^[a-z][a-z0-9-]{0,62}$",
+      "title": "Agent Id",
+      "type": "string"
+    },
+    "apiVersion": {
+      "const": "agent-gateway/v0",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "description": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "kind": {
+      "const": "AgentManifest",
+      "title": "Kind",
+      "type": "string"
+    },
+    "models": {
+      "items": {
+        "$ref": "#/$defs/ModelAccess"
+      },
+      "minItems": 1,
+      "title": "Models",
+      "type": "array"
+    },
+    "owner": {
+      "description": "The team or person to contact about this agent.",
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Owner",
+      "type": "string"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolAccess"
+      },
+      "title": "Tools",
+      "type": "array"
+    }
+  },
+  "required": [
+    "models",
+    "budget",
+    "apiVersion",
+    "kind",
+    "agent_id",
+    "description",
+    "owner"
+  ],
+  "title": "AgentManifest",
+  "type": "object"
+}

@@ -1,0 +1,226 @@
+{
+  "$defs": {
+    "ArgConstraint": {
+      "additionalProperties": false,
+      "description": "Narrows one tool argument. v0 has one kind: an allow-list of exact values.",
+      "properties": {
+        "one_of": {
+          "description": "The only values allowed.",
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "One Of",
+          "type": "array"
+        }
+      },
+      "required": [
+        "one_of"
+      ],
+      "title": "ArgConstraint",
+      "type": "object"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_cost_usd_per_day": {
+          "exclusiveMinimum": 0,
+          "title": "Max Cost Usd Per Day",
+          "type": "number"
+        },
+        "max_tokens_per_run": {
+          "exclusiveMinimum": 0,
+          "title": "Max Tokens Per Run",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_tokens_per_run",
+        "max_cost_usd_per_day"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "Identity": {
+      "additionalProperties": false,
+      "description": "The Entra agent identity this entry is bound to (ADR 0005). Platform-only.",
+      "properties": {
+        "agent_identity_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "title": "Agent Identity Id",
+          "type": "string"
+        },
+        "blueprint_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "title": "Blueprint Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_identity_id",
+        "blueprint_id"
+      ],
+      "title": "Identity",
+      "type": "object"
+    },
+    "ModelAccess": {
+      "additionalProperties": false,
+      "description": "One model route: a model at one provider, with its data policy (ADR 0008).",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9-]+/[a-z0-9.:-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "provider": {
+          "description": "OpenRouter provider slug, e.g. \"anthropic\".",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "title": "Provider",
+          "type": "string"
+        },
+        "zdr": {
+          "default": false,
+          "description": "Require zero data retention at the provider.",
+          "title": "Zdr",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "provider"
+      ],
+      "title": "ModelAccess",
+      "type": "object"
+    },
+    "RegistryEntry": {
+      "additionalProperties": false,
+      "description": "What one agent gets. Written by the platform; the only thing the gateway enforces.",
+      "properties": {
+        "agent_id": {
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "identity": {
+          "$ref": "#/$defs/Identity"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelAccess"
+          },
+          "minItems": 1,
+          "title": "Models",
+          "type": "array"
+        },
+        "sponsor": {
+          "description": "The human accountable for this agent (ADR 0005).",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Sponsor",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "suspended"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ToolAccess"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "models",
+        "budget",
+        "agent_id",
+        "status",
+        "sponsor",
+        "identity"
+      ],
+      "title": "RegistryEntry",
+      "type": "object"
+    },
+    "ToolAccess": {
+      "additionalProperties": false,
+      "description": "One tool, named by its MCP server and its name on that server.",
+      "properties": {
+        "approval": {
+          "description": "Whether a human must approve each call. No default: say it explicitly.",
+          "enum": [
+            "required",
+            "none"
+          ],
+          "title": "Approval",
+          "type": "string"
+        },
+        "args": {
+          "description": "Allow-lists for some arguments. Arguments not listed are unconstrained.",
+          "patternProperties": {
+            "^[A-Za-z0-9_-]{1,64}$": {
+              "$ref": "#/$defs/ArgConstraint"
+            }
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "name": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "server": {
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "title": "Server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "name",
+        "approval"
+      ],
+      "title": "ToolAccess",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Every agent the gateway knows. Anything not listed here is refused (default deny).",
+  "properties": {
+    "agents": {
+      "items": {
+        "$ref": "#/$defs/RegistryEntry"
+      },
+      "title": "Agents",
+      "type": "array"
+    },
+    "apiVersion": {
+      "const": "agent-gateway/v0",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "AgentRegistry",
+      "title": "Kind",
+      "type": "string"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "agents"
+  ],
+  "title": "Registry",
+  "type": "object"
+}

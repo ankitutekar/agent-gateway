@@ -1,0 +1,39 @@
+# What the SRE agent asks for (its manifest). Written by the agent's team.
+# Example for contract v0; the real file moves to the sre-agent repo in Phase 2,
+# where the tool list is finalised (step 2.1).
+apiVersion: agent-gateway/v0
+kind: AgentManifest
+agent_id: sre-agent
+description: Triages incidents on the target app and may restart it with human approval.
+owner: sre-agent maintainers
+
+tools:
+  - server: sre-tools
+    name: query_logs
+    approval: none
+  - server: sre-tools
+    name: get_metrics
+    approval: none
+  - server: sre-tools
+    name: list_recent_deploys
+    approval: none
+  - server: sre-tools
+    name: search_runbooks
+    approval: none
+  - server: sre-tools
+    name: restart_app
+    approval: required        # a human approves every restart
+    args:
+      app:
+        one_of: [target-app]  # this app and no other
+
+models:
+  - id: anthropic/claude-sonnet-5.5
+    provider: anthropic
+  - id: anthropic/claude-sonnet-5.5
+    provider: amazon-bedrock
+    zdr: true
+
+budget:
+  max_tokens_per_run: 50000
+  max_cost_usd_per_day: 2.0
