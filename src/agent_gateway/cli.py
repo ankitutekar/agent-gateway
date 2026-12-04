@@ -14,6 +14,7 @@ from agent_gateway.contracts import (
     load_registry,
 )
 from agent_gateway.contracts.schemas import export, stale_files
+from agent_gateway.settings import MissingAPIKeyError, Settings
 
 DEFAULT_SCHEMA_DIR = Path("contracts/v0")
 
@@ -36,6 +37,12 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         help="also compare each grant with this manifest (repeatable)",
     )
+
+    serve = commands.add_parser("serve", help="run the gateway")
+    # Loopback by default: on a laptop, listening on every interface would expose the
+    # gateway (and the key it adds) to the local network. Docker sets 0.0.0.0 explicitly.
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8080)
 
     contracts = commands.add_parser("contracts", help="manage the JSON Schema files")
     action = contracts.add_subparsers(dest="action", required=True)
@@ -98,8 +105,24 @@ def _export(folder: Path, check: bool) -> int:
     return 0
 
 
+def _serve(host: str, port: int) -> int:
+    import uvicorn  # imported here: only this command needs the server
+
+    from agent_gateway.app import create_app
+
+    try:
+        settings = Settings.from_env()
+    except MissingAPIKeyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    uvicorn.run(create_app(settings), host=host, port=port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "serve":
+        return _serve(args.host, args.port)
     if args.command == "validate" and args.what == "manifest":
         return _validate_manifests(args.files)
     if args.command == "validate":

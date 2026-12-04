@@ -1,0 +1,60 @@
+"""What the gateway records about each call it forwards, and the hook that receives it.
+
+The proxies build one record per exchange and hand it to an Observer. In step 1.5 slice D
+the observer turns records into OpenTelemetry spans; in tests it just keeps them.
+
+Records hold metadata only: names, counts, timings and SHA-256 hashes of the bodies.
+Never the message content itself: the gateway sees prompts, logs and tool output, and
+its records must not become a second copy of them (ADR 0011).
+"""
+
+import hashlib
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+type Endpoint = Literal["chat_completions", "messages"]
+
+
+def sha256(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
+
+class ModelExchange(BaseModel):
+    """One model call through the gateway."""
+
+    model_config = ConfigDict(frozen=True)
+
+    agent: str  # the X-Agent-Id label: unverified until Phase 3, never used for decisions
+    endpoint: Endpoint
+    status: int  # what the agent received
+    duration_s: float
+    request_sha256: str
+    response_sha256: str | None = None  # None when no response came back
+    parsed: bool  # False if the request body copy couldn't be read as JSON
+    request_model: str | None = None
+    response_model: str | None = None
+    provider: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    finish_reason: str | None = None
+    error: str | None = None  # set when the gateway itself answered (refusal, upstream failure)
+
+
+class Observer(Protocol):
+    def model_exchange(self, exchange: ModelExchange) -> None: ...
+
+
+class NoOpObserver:
+    def model_exchange(self, exchange: ModelExchange) -> None:
+        pass
+
+
+class RecordingObserver:
+    """Keeps every record in memory; for tests."""
+
+    def __init__(self) -> None:
+        self.exchanges: list[ModelExchange] = []
+
+    def model_exchange(self, exchange: ModelExchange) -> None:
+        self.exchanges.append(exchange)

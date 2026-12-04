@@ -1,0 +1,72 @@
+# 11. Pass-through gateway: placement, proxies and tracing
+
+- **Status:** Accepted; results to be added after the Compose run (slice F)
+- **Date:** 2026-12-04
+
+## Context
+
+Step 1.5 puts the gateway between the SRE agent and everything it uses: the model provider (OpenRouter, [ADR 0008](0008-agent-harness-and-model-path.md)) and its tools (MCP). It enforces nothing yet. It forwards traffic, records it as traces, and makes itself the only path. Phase 3 adds authentication and policy on top, so the choices here decide what that later work can see and control.
+
+## Decision
+
+### Placement: everything goes through the gateway, and the gateway holds the key (D10)
+
+- The agent sends model calls and tool calls only to the gateway. It doesn't know the model provider's address.
+- **Key isolation:** the gateway holds the OpenRouter API key and adds it on the way out. The agent holds no key, so a hijacked agent has none to steal or misuse. Budgets (Phase 6) also need this: the gateway can count only the tokens it sees.
+- In Docker Compose, the agent sits on an **internal network** (no internet) shared only with the gateway.
+
+### Proxy model: thin reverse proxy, bytes unchanged (D11)
+
+Both proxies, model and MCP, work the same way:
+
+- The **request body is forwarded byte for byte.** Claude's API rejects edited history (ADR 0008), and an unchanged body is the simplest thing to reason about.
+- The gateway **parses a copy** to read what it needs (model, token usage, tool name, arguments) and hashes both bodies.
+- **Headers are rebuilt, not copied.** Only an allow-list goes upstream: content type, accept, and the trace context. Everything else stays at the gateway, including the agent's own `Authorization` and `X-Agent-Id`. The MCP specification forbids passing a client's token through to a server ("token passthrough"): the server could reuse it, and wouldn't know who really called. The same allow-list rule applies to response headers on the way back.
+- **Default deny on paths.** The model proxy forwards only the two endpoints the harness uses, OpenRouter's `chat/completions` and `messages`. Other OpenRouter endpoints, such as key management or account credits, are not reachable through the gateway.
+- **MCP uses streamable HTTP**, which is MCP over ordinary HTTP POSTs, so the same proxy pattern applies. A thin proxy can still filter `tools/list` and refuse `tools/call` in Phase 3. We rejected the alternative of terminating MCP with the SDK (the gateway as an MCP server to the agent and a client to the tool server): more code and SDK behaviour to understand, for no gain while nothing is enforced.
+- **Non-streaming only.** A request asking for a streamed response (`"stream": true`) is refused with a clear error rather than half-supported.
+- **Limits:** a request body over 4 MiB is refused. Upstream timeouts and connection failures become gateway errors (504, 502) in OpenRouter's error format, so the harness reports them like any model error.
+
+### Who is calling: a label until Phase 3
+
+- The agent sends `X-Agent-Id`. **It is a label for traces, never a basis for any decision**: anyone can send any header. Values that aren't a valid agent name become `unknown`.
+- When Entra tokens arrive (Phase 3), the header is removed, and there's no fallback to it. A fallback would let an attacker leave the token out and claim a stronger agent's name: a downgrade attack.
+
+### Tracing: OpenTelemetry, metadata only (D34)
+
+- Every model call and tool call becomes a span, following the OpenTelemetry GenAI semantic conventions (`gen_ai.*` attributes: operation, provider, request and response model, token usage, tool name, agent ID). The convention version is pinned in code, because the GenAI conventions are still experimental.
+- The agent starts a root span per run and passes `traceparent`, so one run is one trace.
+- **Spans hold metadata, not content**: models, token counts, tool names, why the model stopped, timings, and a SHA-256 hash of each request and response body. Message content is not recorded. The gateway sees prompts, logs and tool output, and traces must not become a second copy of them. Capturing content is opt-in, as the conventions recommend.
+- Locally, traces go to the **Aspire Dashboard** (one container that receives OpenTelemetry data and has a GenAI view).
+
+### Failing closed, decided per control
+
+| What fails | 1.5 (pass-through) | Phase 3 onward (enforcing) |
+|---|---|---|
+| The gateway itself | The agent's calls fail; it has no other route | Same |
+| Trace export | Forward anyway | Forward anyway |
+| Parsing the body copy | Forward, mark the span "unparsed" | Refuse |
+| Writing the audit record | (no audit yet) | Refuse |
+
+The rule: anything that enforces or proves something fails closed. In 1.5 nothing enforces, so problems are marked rather than hidden.
+
+### Framework (D34)
+
+FastAPI, with the proxy routes reading raw bytes so no validation layer touches the body. Later endpoints, such as approvals in step 5.3, benefit from its request models. The service listens on `127.0.0.1` by default; Compose sets `0.0.0.0` inside the container network.
+
+## Alternatives considered
+
+- **Models called directly by the agent; only tools through the gateway.** Less latency, but the agent would hold the key, and budgets couldn't be enforced.
+- **Copying headers through except a deny-list.** Simpler, but a header nobody thought of would leak upstream. An allow-list fails safe.
+- **Jaeger as the trace viewer.** Simpler, but without a GenAI view.
+
+## Consequences
+
+- One extra network hop on every call; slice F measures it.
+- The gateway becomes the most sensitive component: it holds the key and sees all traffic. Phase 3 protects it (identity, Key Vault).
+- Error bodies from OpenRouter pass back to the agent unchanged, including any account identifiers they contain (seen in 1.3). Acceptable while the agent is ours; revisit in Phase 3.
+
+## Revisit if
+
+- streaming is needed (a long-running agent or a UI);
+- the thin MCP proxy can't express a Phase 3 policy without the SDK.
