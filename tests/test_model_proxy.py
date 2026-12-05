@@ -131,8 +131,9 @@ def test_only_allow_listed_headers_go_upstream(gateway: Gateway) -> None:
     )
     names = set(gateway.upstream[0].headers.keys())
     added_by_httpx = {"host", "content-length", "accept-encoding", "connection", "user-agent"}
-    assert names - added_by_httpx == {"authorization", "content-type", "accept", "traceparent"}
-    assert gateway.upstream[0].headers["traceparent"] == trace
+    # No trace context to the outside provider (ADR 0011); it is kept in the record instead.
+    assert names - added_by_httpx == {"authorization", "content-type", "accept"}
+    assert gateway.exchange.traceparent == trace
 
 
 def test_only_allow_listed_headers_come_back() -> None:

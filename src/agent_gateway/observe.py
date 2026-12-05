@@ -27,6 +27,9 @@ class ModelExchange(BaseModel):
 
     agent: str  # the X-Agent-Id label: unverified until Phase 3, never used for decisions
     endpoint: Endpoint
+    started_ns: int  # wall-clock start, in nanoseconds since the epoch (for the span)
+    traceparent: str | None = None  # the caller's trace context, so the span joins its trace
+    tracestate: str | None = None
     status: int  # what the agent received
     duration_s: float
     request_sha256: str
@@ -49,6 +52,9 @@ class ToolExchange(BaseModel):
     agent: str  # unverified label, as above
     server: str  # the tool server's name, as in the registry (e.g. "sre-tools")
     http_method: Literal["POST", "DELETE"]
+    started_ns: int  # wall-clock start, in nanoseconds since the epoch (for the span)
+    traceparent: str | None = None  # the caller's trace context, so the span joins its trace
+    tracestate: str | None = None
     status: int
     duration_s: float
     request_sha256: str

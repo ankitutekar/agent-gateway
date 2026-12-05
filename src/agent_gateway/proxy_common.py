@@ -14,6 +14,19 @@ type JsonObject = dict[str, JsonValue]
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 
+MAX_TRACE_HEADER = 512  # traceparent is 55 characters; tracestate is capped by the spec
+
+
+def trace_context(request: Request) -> dict[str, str | None]:
+    """The caller's W3C trace context headers, for the record (bounded in size)."""
+    return {
+        name: value
+        if (value := request.headers.get(name)) and len(value) <= MAX_TRACE_HEADER
+        else None
+        for name in ("traceparent", "tracestate")
+    }
+
+
 def agent_label(request: Request) -> str:
     """The agent's self-declared name, for traces only. Anything odd becomes "unknown".
 

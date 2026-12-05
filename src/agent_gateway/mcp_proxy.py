@@ -41,6 +41,7 @@ from agent_gateway.proxy_common import (
     json_object,
     read_limited,
     read_request,
+    trace_context,
 )
 from agent_gateway.settings import Settings
 
@@ -135,6 +136,8 @@ def mcp_router(settings: Settings, http: httpx.AsyncClient, observer: Observer) 
             "agent": agent_label(request),
             "server": server,
             "http_method": http_method,
+            "started_ns": time.time_ns(),
+            **trace_context(request),
         }
 
         def finish(status: int, response_body: bytes | None, **fields: Any) -> None:

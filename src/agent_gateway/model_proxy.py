@@ -30,13 +30,15 @@ from agent_gateway.proxy_common import (
     as_str,
     json_object,
     read_request,
+    trace_context,
 )
 from agent_gateway.settings import Settings
 
 ENDPOINTS: dict[str, Endpoint] = {"chat/completions": "chat_completions", "messages": "messages"}
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 # Lowercase: HTTP header names are case-insensitive, and httpx/Starlette give them lowercased.
-REQUEST_HEADERS = frozenset({"content-type", "accept", "traceparent", "tracestate"})
+# No trace context: our trace IDs stay inside; the model provider has no use for them.
+REQUEST_HEADERS = frozenset({"content-type", "accept"})
 RESPONSE_HEADERS = frozenset({"content-type"})
 
 
@@ -79,7 +81,12 @@ def model_router(settings: Settings, http: httpx.AsyncClient, observer: Observer
         if endpoint is None:
             return _error(404, f"path not forwarded: {path}")
         started = time.perf_counter()
-        record: dict[str, Any] = {"agent": agent_label(request), "endpoint": endpoint}
+        record: dict[str, Any] = {
+            "agent": agent_label(request),
+            "endpoint": endpoint,
+            "started_ns": time.time_ns(),
+            **trace_context(request),
+        }
 
         def finish(status: int, response_body: bytes | None, **fields: Any) -> None:
             exchange = ModelExchange(

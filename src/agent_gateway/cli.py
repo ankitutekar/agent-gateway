@@ -109,13 +109,22 @@ def _serve(host: str, port: int) -> int:
     import uvicorn  # imported here: only this command needs the server
 
     from agent_gateway.app import create_app
+    from agent_gateway.tracing import OtelObserver, provider_from_env
 
     try:
         settings = Settings.from_env()
     except MissingAPIKeyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    uvicorn.run(create_app(settings), host=host, port=port)
+    provider = provider_from_env()
+    if provider is None:
+        print("note: OTEL_EXPORTER_OTLP_ENDPOINT not set; running without tracing", file=sys.stderr)
+    observer = OtelObserver(provider) if provider else None
+    try:
+        uvicorn.run(create_app(settings, observer=observer), host=host, port=port)
+    finally:
+        if provider:
+            provider.shutdown()  # send any spans still waiting in the batch
     return 0
 
 
