@@ -15,6 +15,23 @@ Step 1.5 puts the gateway between the SRE agent and everything it uses: the mode
 - **Key isolation:** the gateway holds the OpenRouter API key and adds it on the way out. The agent holds no key, so a hijacked agent has none to steal or misuse. Budgets (Phase 6) also need this: the gateway can count only the tokens it sees.
 - In Docker Compose, the agent sits on an **internal network** (no internet) shared only with the gateway.
 
+```mermaid
+flowchart LR
+    subgraph agentnet["agent network (internal: no internet)"]
+        A["SRE agent<br/><small>no key</small>"]
+    end
+    G["Gateway<br/><small>holds the OpenRouter key</small>"]
+    subgraph toolsnet["tools network (internal)"]
+        T["sre-tools<br/><small>MCP server</small>"]
+    end
+    OR["OpenRouter"]
+    A -- "model and MCP calls<br/>+ X-Agent-Id, traceparent" --> G
+    G -- "same bytes + the key" --> OR
+    G -- "same MCP bytes<br/>no agent credentials" --> T
+```
+
+*The gateway is on both internal networks and on one with internet access; the agent and the tool server can reach only the gateway. Exact Compose networks: slice F.*
+
 ### Proxy model: thin reverse proxy, bytes unchanged (D11)
 
 Both proxies, model and MCP, work the same way:
