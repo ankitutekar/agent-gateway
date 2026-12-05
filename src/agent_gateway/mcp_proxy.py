@@ -1,0 +1,199 @@
+"""The MCP proxy: forwards the agent's tool traffic to its tool servers (ADR 0011).
+
+MCP over streamable HTTP is JSON-RPC in ordinary HTTP POSTs, so this is the same thin
+proxy as the model one:
+
+- ``/mcp/{server}`` forwards to the URL configured for that server name. A name that isn't
+  configured is 404 (default deny), and the agent never learns the servers' addresses.
+- POST (requests) and DELETE (ending a legacy session) are forwarded; GET, which opens a
+  long-lived server-to-client stream, isn't supported in 1.5 (405).
+- The request body goes upstream byte for byte; a copy is parsed for the record.
+- Headers are rebuilt from an allow-list: the MCP ones and trace context. The agent's
+  Authorization never goes to a tool server (the MCP spec forbids "token passthrough").
+- The response is read in full, with a size cap, and returned unchanged. It may be JSON
+  or a short server-sent-events stream; either way the bytes are the same.
+
+In MCP's 2026-07-28 revision each request also carries its method and tool name in
+headers (Mcp-Method, Mcp-Name) so proxies can route without reading the body. The
+gateway reads the *body*, which is what the tool server acts on, and records whether the
+headers agree. A gateway that decided on headers while the server acted on the body could
+be fooled by a request where the two disagree.
+"""
+
+import json
+import time
+from typing import Any, Literal
+
+import httpx
+from fastapi import APIRouter, Request, Response
+from pydantic import JsonValue
+
+from agent_gateway.observe import Observer, ToolExchange, sha256
+from agent_gateway.proxy_common import (
+    JsonObject,
+    TooLarge,
+    agent_label,
+    allowed_headers,
+    as_int,
+    as_object,
+    as_str,
+    canonical_hash,
+    json_object,
+    read_limited,
+    read_request,
+)
+from agent_gateway.settings import Settings
+
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+REQUEST_HEADERS = frozenset(
+    {
+        "content-type",
+        "accept",
+        "mcp-protocol-version",
+        "mcp-session-id",  # legacy (pre-2026) sessions
+        "mcp-method",
+        "mcp-name",
+        "last-event-id",
+        "traceparent",
+        "tracestate",
+    }
+)
+REQUEST_HEADER_PREFIXES = ("mcp-param-",)  # 2026-07-28: arguments mirrored into headers
+RESPONSE_HEADERS = frozenset({"content-type", "mcp-session-id"})
+
+
+def _error(status: int, message: str, rpc_id: JsonValue = None) -> Response:
+    """An error the gateway itself answers, as a JSON-RPC error so MCP clients understand it."""
+    body = {
+        "jsonrpc": "2.0",
+        "id": rpc_id,
+        "error": {"code": -32000, "message": f"gateway: {message}"},
+    }
+    return Response(content=json.dumps(body), status_code=status, media_type="application/json")
+
+
+def _sse_messages(body: bytes) -> list[JsonObject]:
+    """The JSON messages in a server-sent-events body ("data:" lines, events split by a
+    blank line)."""
+    messages: list[JsonObject] = []
+    data: list[str] = []
+    for line in [*body.decode("utf-8", errors="replace").splitlines(), ""]:
+        if line.startswith("data:"):
+            data.append(line[5:].lstrip())
+        elif not line and data:
+            message = json_object("\n".join(data).encode())
+            if message is not None:
+                messages.append(message)
+            data = []
+    return messages
+
+
+def _reply_message(content_type: str, body: bytes) -> JsonObject | None:
+    """The JSON-RPC response in the reply (the message carrying a result or an error)."""
+    if content_type.startswith("text/event-stream"):
+        candidates = _sse_messages(body)
+    else:
+        message = json_object(body)
+        candidates = [message] if message is not None else []
+    return next((m for m in candidates if "result" in m or "error" in m), None)
+
+
+def _request_fields(request: Request, body: JsonObject) -> dict[str, Any]:
+    method = as_str(body.get("method"))
+    params = as_object(body.get("params"))
+    tool = as_str(params.get("name")) if method == "tools/call" else None
+    fields: dict[str, Any] = {"rpc_method": method, "tool": tool}
+    if method == "tools/call" and "arguments" in params:
+        fields["arguments_sha256"] = canonical_hash(params["arguments"])
+    header_method = request.headers.get("mcp-method")
+    header_name = request.headers.get("mcp-name")
+    fields["header_mismatch"] = (header_method is not None and header_method != method) or (
+        header_name is not None and header_name != tool
+    )
+    return fields
+
+
+def _reply_fields(message: JsonObject) -> dict[str, Any]:
+    if "error" in message:
+        return {"rpc_error_code": as_int(as_object(message["error"]).get("code"))}
+    is_error = as_object(message.get("result")).get("isError")
+    return {"is_error": is_error if isinstance(is_error, bool) else None}
+
+
+def mcp_router(settings: Settings, http: httpx.AsyncClient, observer: Observer) -> APIRouter:
+    router = APIRouter()
+
+    async def forward(
+        server: str, request: Request, http_method: Literal["POST", "DELETE"]
+    ) -> Response:
+        url = settings.tool_servers.get(server)
+        if url is None:
+            return _error(404, f"unknown tool server: {server}")
+        started = time.perf_counter()
+        record: dict[str, Any] = {
+            "agent": agent_label(request),
+            "server": server,
+            "http_method": http_method,
+        }
+
+        def finish(status: int, response_body: bytes | None, **fields: Any) -> None:
+            exchange = ToolExchange(
+                **record,
+                status=status,
+                duration_s=time.perf_counter() - started,
+                response_sha256=None if response_body is None else sha256(response_body),
+                **fields,
+            )
+            observer.tool_exchange(exchange)
+
+        try:
+            body = await read_request(request, MAX_REQUEST_BYTES)
+        except TooLarge:
+            record |= {"request_sha256": "", "parsed": False}
+            finish(413, None, error="request too large")
+            return _error(413, f"request body over {MAX_REQUEST_BYTES} bytes")
+
+        parsed = json_object(body) if body else None
+        rpc_id = parsed.get("id") if parsed else None
+        record |= {"request_sha256": sha256(body), "parsed": parsed is not None or not body}
+        if parsed is not None:
+            record |= _request_fields(request, parsed)
+
+        headers = allowed_headers(request.headers.items(), REQUEST_HEADERS, REQUEST_HEADER_PREFIXES)
+        upstream_request = http.build_request(http_method, url, content=body, headers=headers)
+        try:
+            upstream = await http.send(upstream_request, stream=True)
+        except httpx.TimeoutException:
+            finish(504, None, error="upstream timeout")
+            return _error(504, "tool server timed out", rpc_id)
+        except httpx.TransportError as exc:
+            finish(502, None, error=f"upstream unreachable ({type(exc).__name__})")
+            return _error(502, "tool server unreachable", rpc_id)
+
+        try:
+            reply = await read_limited(upstream.aiter_bytes(), MAX_RESPONSE_BYTES)
+        except TooLarge:
+            finish(502, None, error="tool response too large")
+            return _error(502, f"tool response over {MAX_RESPONSE_BYTES} bytes", rpc_id)
+        except httpx.TimeoutException:
+            finish(504, None, error="upstream timeout")
+            return _error(504, "tool server timed out", rpc_id)
+        finally:
+            await upstream.aclose()
+
+        content_type = upstream.headers.get("content-type", "")
+        message = _reply_message(content_type, reply)
+        finish(upstream.status_code, reply, **(_reply_fields(message) if message else {}))
+        kept = allowed_headers(upstream.headers.items(), RESPONSE_HEADERS)
+        return Response(content=reply, status_code=upstream.status_code, headers=kept)
+
+    @router.post("/mcp/{server}")
+    async def post(server: str, request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
+        return await forward(server, request, "POST")
+
+    @router.delete("/mcp/{server}")
+    async def delete(server: str, request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
+        return await forward(server, request, "DELETE")
+
+    return router

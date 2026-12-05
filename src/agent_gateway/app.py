@@ -11,8 +11,9 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
+from agent_gateway.mcp_proxy import mcp_router
 from agent_gateway.model_proxy import model_router
-from agent_gateway.observe import ModelExchange, NoOpObserver, Observer
+from agent_gateway.observe import ModelExchange, NoOpObserver, Observer, ToolExchange
 from agent_gateway.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -31,23 +32,34 @@ class _SafeObserver:
         except Exception:
             log.exception("observer failed; call forwarded anyway")
 
+    def tool_exchange(self, exchange: ToolExchange) -> None:
+        try:
+            self._inner.tool_exchange(exchange)
+        except Exception:
+            log.exception("observer failed; call forwarded anyway")
+
 
 def create_app(
     settings: Settings,
     *,
     observer: Observer | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
+    model_transport: httpx.AsyncBaseTransport | None = None,
+    mcp_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
-    http = httpx.AsyncClient(transport=transport, timeout=settings.upstream_timeout_s)
+    timeout = settings.upstream_timeout_s
+    model_http = httpx.AsyncClient(transport=model_transport, timeout=timeout)
+    mcp_http = httpx.AsyncClient(transport=mcp_transport, timeout=timeout)
     safe = _SafeObserver(observer or NoOpObserver())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         yield
-        await http.aclose()
+        await model_http.aclose()
+        await mcp_http.aclose()
 
     app = FastAPI(title="agent-gateway", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.include_router(model_router(settings, http, safe))
+    app.include_router(model_router(settings, model_http, safe))
+    app.include_router(mcp_router(settings, mcp_http, safe))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]

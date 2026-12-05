@@ -1,0 +1,345 @@
+"""The MCP proxy: unit tests against a fake tool server, and end-to-end tests with the real
+MCP SDK on both sides (client as the agent, server as the tool server), all in-process.
+"""
+
+import json
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpx
+import httpx2
+import pytest
+from fastapi.testclient import TestClient
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.types import TextContent
+from pydantic import SecretStr
+
+from agent_gateway.app import create_app
+from agent_gateway.mcp_proxy import MAX_RESPONSE_BYTES
+from agent_gateway.observe import RecordingObserver, ToolExchange
+from agent_gateway.proxy_common import canonical_hash
+from agent_gateway.settings import Settings, parse_tool_servers
+from mcp_toy import toy_server
+
+KEY = "sk-or-v1-test-gateway-key-not-real-0123"  # fake
+AGENT_CREDENTIAL = "agent-credential-must-not-travel"  # fake
+TOY_URL = "http://127.0.0.1:8000/mcp"  # the address the toy server accepts (see below)
+CALL = {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {"name": "get_owner", "arguments": {"service": "payments-api"}},
+}
+RESULT = {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {"content": [{"type": "text", "text": "team-payments"}], "isError": False},
+}
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def _settings(url: str = TOY_URL) -> Settings:
+    return Settings(openrouter_api_key=SecretStr(KEY), tool_servers={"toy-tools": url})
+
+
+# --- Unit tests: a fake tool server ---
+
+
+class Gateway:
+    def __init__(self, handler: Handler) -> None:
+        self.upstream: list[httpx.Request] = []
+        self.observer = RecordingObserver()
+
+        def capture(request: httpx.Request) -> httpx.Response:
+            request.read()
+            self.upstream.append(request)
+            return handler(request)
+
+        app = create_app(
+            _settings(), observer=self.observer, mcp_transport=httpx.MockTransport(capture)
+        )
+        self.client: httpx2.Client = TestClient(app)
+
+    def post(
+        self, body: object = CALL, headers: dict[str, str] | None = None, server: str = "toy-tools"
+    ) -> httpx2.Response:
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        base = {"content-type": "application/json", "x-agent-id": "sre-agent"}
+        return self.client.post(f"/mcp/{server}", content=raw, headers=base | (headers or {}))
+
+    @property
+    def exchange(self) -> ToolExchange:
+        assert len(self.observer.tool_exchanges) == 1
+        return self.observer.tool_exchanges[0]
+
+
+def _reply(status: int, body: bytes, content_type: str = "application/json") -> Handler:
+    return lambda request: httpx.Response(
+        status, content=body, headers={"content-type": content_type}
+    )
+
+
+@pytest.fixture
+def gateway() -> Iterator[Gateway]:
+    gw = Gateway(_reply(200, json.dumps(RESULT).encode()))
+    with gw.client:
+        yield gw
+
+
+def test_body_and_reply_pass_unchanged(gateway: Gateway) -> None:
+    raw = b'{"jsonrpc":"2.0",  "id":3,"method":"tools/call","params":{"name":"get_owner"}}'
+    response = gateway.post(raw)
+    assert gateway.upstream[0].content == raw
+    assert str(gateway.upstream[0].url) == TOY_URL
+    assert response.content == json.dumps(RESULT).encode()
+
+
+def test_unknown_servers_are_not_forwarded(gateway: Gateway) -> None:
+    response = gateway.post(server="other-tools")
+    assert response.status_code == 404
+    assert response.json()["error"]["message"] == "gateway: unknown tool server: other-tools"
+    assert gateway.upstream == []
+
+
+def test_get_streams_are_not_supported(gateway: Gateway) -> None:
+    assert gateway.client.get("/mcp/toy-tools").status_code == 405
+
+
+def test_no_token_passthrough(gateway: Gateway) -> None:
+    gateway.post(headers={"authorization": f"Bearer {AGENT_CREDENTIAL}", "cookie": "s=1"})
+    sent = gateway.upstream[0].headers
+    assert "authorization" not in sent
+    assert AGENT_CREDENTIAL not in str(sent)
+    assert "cookie" not in sent and "x-agent-id" not in sent
+
+
+def test_mcp_headers_are_forwarded(gateway: Gateway) -> None:
+    mcp_headers = {
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/call",
+        "mcp-name": "get_owner",
+        "mcp-param-service": "payments-api",
+        "mcp-session-id": "abc",
+    }
+    gateway.post(headers=mcp_headers | {"x-other": "1"})
+    sent = gateway.upstream[0].headers
+    for name, value in mcp_headers.items():
+        assert sent[name] == value
+    assert "x-other" not in sent
+
+
+def test_a_tool_call_is_recorded(gateway: Gateway) -> None:
+    gateway.post()
+    e = gateway.exchange
+    assert (e.agent, e.server, e.http_method, e.status) == ("sre-agent", "toy-tools", "POST", 200)
+    assert (e.rpc_method, e.tool, e.is_error, e.header_mismatch) == (
+        "tools/call",
+        "get_owner",
+        False,
+        False,
+    )
+    assert e.arguments_sha256 == canonical_hash({"service": "payments-api"})
+
+
+def test_argument_hashes_ignore_key_order() -> None:
+    assert canonical_hash({"a": 1, "b": [2, 3]}) == canonical_hash({"b": [2, 3], "a": 1})
+    assert canonical_hash({"a": 1}) != canonical_hash({"a": 2})
+
+
+def test_records_hold_no_arguments_or_results(gateway: Gateway) -> None:
+    gateway.post()
+    record = gateway.exchange.model_dump_json()
+    assert "payments-api" not in record and "team-payments" not in record
+
+
+def test_a_header_body_mismatch_is_marked(gateway: Gateway) -> None:
+    # The headers say get_owner; the body, which the server acts on, says restart_app.
+    body = dict(CALL, params={"name": "restart_app", "arguments": {"app": "target-app"}})
+    gateway.post(body, headers={"mcp-method": "tools/call", "mcp-name": "get_owner"})
+    assert gateway.exchange.tool == "restart_app"  # the record follows the body
+    assert gateway.exchange.header_mismatch is True
+
+
+def test_server_sent_event_replies_are_read() -> None:
+    sse = b'event: message\ndata: {"jsonrpc":"2.0","id":3,"result":{"isError":true}}\n\n'
+    gw = Gateway(_reply(200, sse, "text/event-stream"))
+    with gw.client:
+        response = gw.post()
+    assert response.content == sse
+    assert response.headers["content-type"] == "text/event-stream"
+    assert gw.exchange.is_error is True
+
+
+def test_a_json_rpc_error_is_recorded() -> None:
+    error = {"jsonrpc": "2.0", "id": 3, "error": {"code": -32602, "message": "bad params"}}
+    gw = Gateway(_reply(200, json.dumps(error).encode()))
+    with gw.client:
+        gw.post()
+    assert gw.exchange.rpc_error_code == -32602
+
+
+def test_oversized_tool_replies_are_not_forwarded() -> None:
+    gw = Gateway(_reply(200, b"x" * (MAX_RESPONSE_BYTES + 1)))
+    with gw.client:
+        response = gw.post()
+    assert response.status_code == 502
+    assert response.json()["id"] == 3  # the error answers the agent's request
+    assert gw.exchange.error == "tool response too large"
+
+
+@pytest.mark.parametrize(
+    ("exc", "status"), [(httpx.ReadTimeout("slow"), 504), (httpx.ConnectError("refused"), 502)]
+)
+def test_tool_server_failures_become_json_rpc_errors(exc: Exception, status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise exc
+
+    gw = Gateway(handler)
+    with gw.client:
+        response = gw.post()
+    assert response.status_code == status
+    assert response.json()["error"]["message"].startswith("gateway: ")
+
+
+def test_tool_servers_come_from_settings() -> None:
+    assert parse_tool_servers("a=http://a:1/mcp; b=https://b/mcp;") == {
+        "a": "http://a:1/mcp",
+        "b": "https://b/mcp",
+    }
+    with pytest.raises(ValueError, match="name=url"):
+        parse_tool_servers("just-a-name")
+    with pytest.raises(ValueError, match="simple lowercase name"):
+        Settings(openrouter_api_key=SecretStr(KEY), tool_servers={"Bad Name": "http://x/mcp"})
+    with pytest.raises(ValueError, match="http"):
+        Settings(openrouter_api_key=SecretStr(KEY), tool_servers={"t": "file:///etc/passwd"})
+
+
+# --- End to end: the real SDK on both sides ---
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"  # the anyio test plugin would otherwise also try other event loops
+
+
+async def _through_gateway(
+    mode: str, upstream_url: str = TOY_URL
+) -> tuple[list[str], str, RecordingObserver]:
+    toy = toy_server()
+    observer = RecordingObserver()
+    gateway = create_app(
+        _settings(upstream_url),
+        observer=observer,
+        mcp_transport=httpx.ASGITransport(app=toy.streamable_http_app()),
+    )
+    async with toy.session_manager.run():
+        http = httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=gateway), headers={"x-agent-id": "sre-agent"}
+        )
+        transport = streamable_http_client("http://gateway:8080/mcp/toy-tools", http_client=http)
+        async with Client(transport, mode=mode) as client:
+            tools = await client.list_tools()
+            result = await client.call_tool("get_owner", {"service": "payments-api"})
+    first = result.content[0]
+    assert isinstance(first, TextContent)  # a tool result can also be an image, audio...
+    return [t.name for t in tools.tools], first.text, observer
+
+
+@pytest.mark.anyio
+async def test_the_sdk_works_through_the_gateway() -> None:
+    names, text, observer = await _through_gateway("auto")
+    assert names == ["get_service_status", "get_owner"]
+    assert text == "team-payments"
+    methods = [e.rpc_method for e in observer.tool_exchanges]
+    assert methods == ["server/discover", "tools/list", "tools/call"]  # MCP 2026-07-28
+    call = observer.tool_exchanges[-1]
+    assert (call.tool, call.is_error, call.header_mismatch) == ("get_owner", False, False)
+
+
+@pytest.mark.anyio
+async def test_legacy_sessions_work_through_the_gateway() -> None:
+    # Pre-2026 servers: initialize handshake, then a session ID header on every request,
+    # and a DELETE to end the session. All of it must pass through.
+    names, text, observer = await _through_gateway("legacy")
+    assert text == "team-payments" and "get_owner" in names
+    methods = [(e.http_method, e.rpc_method) for e in observer.tool_exchanges]
+    assert methods[0] == ("POST", "initialize")
+    assert ("POST", "tools/call") in methods
+    assert methods[-1] == ("DELETE", None)
+
+
+async def _raw_call(
+    body: dict[str, Any], mcp_name: str, upstream_url: str = TOY_URL
+) -> tuple[httpx2.Response, ToolExchange]:
+    """One hand-built 2026-07-28 tools/call through the gateway to the real toy server."""
+    toy = toy_server()
+    observer = RecordingObserver()
+    gateway = create_app(
+        _settings(upstream_url),
+        observer=observer,
+        mcp_transport=httpx.ASGITransport(app=toy.streamable_http_app()),
+    )
+    headers = {
+        "content-type": "application/json",
+        "accept": "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/call",
+        "mcp-name": mcp_name,
+    }
+    async with toy.session_manager.run():
+        http = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=gateway))
+        response = await http.post(
+            "http://gateway:8080/mcp/toy-tools", content=json.dumps(body), headers=headers
+        )
+    return response, observer.tool_exchanges[0]
+
+
+# The protocol envelope a 2026-07-28 request must carry; without it the server rejects
+# the request before any other check (a first draft of these tests passed for that reason).
+META: dict[str, Any] = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
+
+def _call(tool: str) -> dict[str, Any]:
+    params: dict[str, Any] = {"name": tool, "arguments": {"service": "payments-api"}, "_meta": META}
+    return {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params}
+
+
+@pytest.mark.anyio
+async def test_a_hand_built_call_works() -> None:
+    # The control for the two tests below: the same request, done right, succeeds.
+    response, record = await _raw_call(_call("get_owner"), mcp_name="get_owner")
+    assert response.status_code == 200
+    assert response.json()["result"]["content"][0]["text"] == "team-payments"
+    assert record.header_mismatch is False
+
+
+@pytest.mark.anyio
+async def test_the_tool_server_checks_the_host_it_is_called_as() -> None:
+    # DNS-rebinding protection: by default an SDK server accepts only localhost names with
+    # a port. Forwarded to "sre-tools:8000" it refuses (421), so the real tool server
+    # (Compose, slice F) must allow the name the gateway uses.
+    response, record = await _raw_call(
+        _call("get_owner"), mcp_name="get_owner", upstream_url="http://sre-tools:8000/mcp"
+    )
+    assert response.status_code == record.status == 421
+    assert response.text == "Invalid Host header"
+
+
+@pytest.mark.anyio
+async def test_the_tool_server_rejects_a_header_body_mismatch() -> None:
+    # The headers say get_owner; the body says get_service_status. The gateway marks it
+    # (pass-through in 1.5), and the 2026 server itself refuses it: a second line of defence.
+    response, record = await _raw_call(_call("get_service_status"), mcp_name="get_owner")
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == -32020
+    assert "mcp-name header does not match" in response.json()["error"]["message"]
+    assert (record.header_mismatch, record.tool, record.rpc_error_code) == (
+        True,
+        "get_service_status",
+        -32020,
+    )

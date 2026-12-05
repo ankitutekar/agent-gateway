@@ -41,12 +41,39 @@ class ModelExchange(BaseModel):
     error: str | None = None  # set when the gateway itself answered (refusal, upstream failure)
 
 
+class ToolExchange(BaseModel):
+    """One MCP request through the gateway (a tools/call, tools/list, server/discover...)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    agent: str  # unverified label, as above
+    server: str  # the tool server's name, as in the registry (e.g. "sre-tools")
+    http_method: Literal["POST", "DELETE"]
+    status: int
+    duration_s: float
+    request_sha256: str
+    response_sha256: str | None = None
+    parsed: bool
+    rpc_method: str | None = None  # from the body copy, e.g. "tools/call"
+    tool: str | None = None  # params.name, for tools/call
+    arguments_sha256: str | None = None  # key-order-independent hash of params.arguments
+    is_error: bool | None = None  # the tool reported an error (result.isError)
+    rpc_error_code: int | None = None  # a JSON-RPC error answered instead of a result
+    header_mismatch: bool = False  # Mcp-Method / Mcp-Name headers disagree with the body
+    error: str | None = None  # set when the gateway itself answered
+
+
 class Observer(Protocol):
     def model_exchange(self, exchange: ModelExchange) -> None: ...
+
+    def tool_exchange(self, exchange: ToolExchange) -> None: ...
 
 
 class NoOpObserver:
     def model_exchange(self, exchange: ModelExchange) -> None:
+        pass
+
+    def tool_exchange(self, exchange: ToolExchange) -> None:
         pass
 
 
@@ -55,6 +82,10 @@ class RecordingObserver:
 
     def __init__(self) -> None:
         self.exchanges: list[ModelExchange] = []
+        self.tool_exchanges: list[ToolExchange] = []
 
     def model_exchange(self, exchange: ModelExchange) -> None:
         self.exchanges.append(exchange)
+
+    def tool_exchange(self, exchange: ToolExchange) -> None:
+        self.tool_exchanges.append(exchange)

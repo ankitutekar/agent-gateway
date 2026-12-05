@@ -7,16 +7,16 @@ request to a function here. FastAPI's TestClient plays the agent.
 import json
 import logging
 from collections.abc import Callable, Iterator
-from typing import cast
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from agent_gateway.app import create_app
 from agent_gateway.model_proxy import MAX_REQUEST_BYTES
-from agent_gateway.observe import ModelExchange, RecordingObserver, sha256
+from agent_gateway.observe import ModelExchange, RecordingObserver, ToolExchange, sha256
 from agent_gateway.settings import API_KEY_ENV, MissingAPIKeyError, Settings
 
 GATEWAY_KEY = "sk-or-v1-test-gateway-key-not-real-0123"  # fake
@@ -60,13 +60,16 @@ class Gateway:
             return handler(request)
 
         settings = Settings(openrouter_api_key=SecretStr(GATEWAY_KEY))
-        app = create_app(settings, observer=self.observer, transport=httpx.MockTransport(capture))
-        # TestClient is an httpx.Client; declaring it as one gives the type checker its types.
-        self.client: httpx.Client = TestClient(app)
+        app = create_app(
+            settings, observer=self.observer, model_transport=httpx.MockTransport(capture)
+        )
+        # With httpx2 installed (the MCP SDK brings it), Starlette's TestClient is an
+        # httpx2.Client. The gateway's own outbound client is still httpx.
+        self.client: httpx2.Client = TestClient(app)
 
     def post(
         self, path: str, body: bytes = REQUEST, headers: dict[str, str] | None = None
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         base = {"content-type": "application/json", "x-agent-id": "sre-agent"}
         return self.client.post(path, content=body, headers=base | (headers or {}))
 
@@ -265,10 +268,13 @@ def test_a_failing_observer_does_not_block_the_call(caplog: pytest.LogCaptureFix
         def model_exchange(self, exchange: ModelExchange) -> None:
             raise RuntimeError("exporter down")
 
+        def tool_exchange(self, exchange: ToolExchange) -> None:
+            raise RuntimeError("exporter down")
+
     settings = Settings(openrouter_api_key=SecretStr(GATEWAY_KEY))
     transport = httpx.MockTransport(_reply(200, CHAT_REPLY))
-    app = create_app(settings, observer=Broken(), transport=transport)
-    client = cast(httpx.Client, TestClient(app))  # typed as its parent class, httpx.Client
+    app = create_app(settings, observer=Broken(), model_transport=transport)
+    client: httpx2.Client = TestClient(app)
     with client:
         response = client.post(CHAT, content=REQUEST)
     assert response.status_code == 200
