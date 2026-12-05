@@ -56,7 +56,7 @@ select = [
 "tests/**" = ["S101"]  # assert is how pytest works
 
 [tool.pyright]
-include = ["src", "tests", ".claude/hooks"]
+include = ["src", "tests", "scripts", ".claude/hooks"]
 extraPaths = ["src", "tests", ".claude/hooks"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
