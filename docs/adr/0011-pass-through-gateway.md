@@ -1,6 +1,6 @@
 # 11. Pass-through gateway: placement, proxies and tracing
 
-- **Status:** Accepted; results to be added after the Compose run (slice F)
+- **Status:** Accepted; results added 2026-12-06 (see [Results](#results-of-the-compose-run-2026-12-06))
 - **Date:** 2026-12-04
 
 ## Context
@@ -79,6 +79,27 @@ The rule: anything that enforces or proves something fails closed. In 1.5 nothin
 ### Framework (D34)
 
 FastAPI, with the proxy routes reading raw bytes so no validation layer touches the body. Later endpoints, such as approvals in step 5.3, benefit from its request models. The service listens on `127.0.0.1` by default; Compose sets `0.0.0.0` inside the container network.
+
+## Results of the Compose run (2026-12-06)
+
+Run by the maintainer on Docker Desktop (Engine 29.10.1, Compose v5.8.1), with the toy agent on Claude Sonnet 5.5 (route R1, Chat Completions).
+
+| Check | Result |
+|---|---|
+| What the agent can reach (probe from a fresh agent container) | gateway: HTTP 200. `sre-tools`, `openrouter.ai` and `host.docker.internal`: **name not found**. Trace viewer: reached (the accepted telemetry path) |
+| Control: the same probe from the gateway | `sre-tools`: HTTP 406 (an answer, and not 421: the allowed-hosts setting matches). `openrouter.ai`: HTTP 403 (an answer; most likely bot protection on the web page) |
+| A full agent run through the gateway | Completed in 2 turns, 1,851 tokens, $0.0053, correct answer. The agent held no key |
+| One trace per run | One trace, two services (`sre-agent`, `agent-gateway`), six spans under `invoke_agent sre-agent`: `server/discover`, `tools/list`, `chat`, `execute_tool get_service_status`, `execute_tool get_owner`, `chat`. No prompt or answer text in any span |
+| A failed run | An expired key gave HTTP 401, passed back unchanged; the run stopped with `model_error` after one turn and its trace shows as an error |
+| Gateway stopped | The agent exited with code 1 ("request failed (ConnectError)") before its run started. The tool server's log shows no request; the same log shows all six requests of the earlier runs, every one from the gateway's address (the control) |
+| Latency (50 MCP `server/discover` requests each) | Direct: median 1.7 ms. Through the gateway: median 3.6 ms. About +2 ms a request, against seconds for a model call |
+
+Two things the run taught:
+
+- **Rotating the key touched one container.** The expired key was replaced by recreating the gateway only; the agent, the tool server and the trace viewer never held it.
+- **A convenience can invalidate a test.** The agent `depends_on` a healthy gateway, so the fail-closed check needs `docker compose run --no-deps`: otherwise Compose restarts the gateway first and the check proves nothing.
+
+Follow-ups: pin the Python and `uv` base images by digest before images leave the laptop (Phase 3); the dashboard keeps traces only until it stops.
 
 ## Alternatives considered
 
