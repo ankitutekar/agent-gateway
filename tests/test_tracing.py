@@ -217,6 +217,13 @@ def test_a_tool_call_is_an_execute_tool_span(traced: Traced) -> None:
     assert _trace_id(span) == TRACE_ID
 
 
+def test_a_tool_span_carries_the_run_s_scenario(traced: Traced) -> None:
+    headers = {"content-type": "application/json", "x-scenario": "memory-leak"}
+    traced.client.post("/mcp/toy-tools", content=TOOL_CALL, headers=headers)
+    assert traced.span.attributes is not None
+    assert traced.span.attributes["gateway.scenario"] == "memory-leak"
+
+
 def test_other_mcp_requests_are_named_by_method(traced: Traced) -> None:
     traced.tool(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode())
     assert traced.span.name == "tools/list toy-tools"

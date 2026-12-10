@@ -130,6 +130,22 @@ def test_mcp_headers_are_forwarded(gateway: Gateway) -> None:
     assert "x-other" not in sent
 
 
+def test_the_scenario_header_is_forwarded_and_recorded_unverified(gateway: Gateway) -> None:
+    # Step 2.1: the run's scenario for the SRE tool server. Passed on as sent; the tool
+    # server decides whether it knows it. Recorded for the trace, marked unverified.
+    gateway.post(headers={"x-scenario": "bad-deploy"})
+    assert gateway.upstream[0].headers["x-scenario"] == "bad-deploy"
+    assert gateway.exchange.scenario == "bad-deploy"
+
+
+@pytest.mark.parametrize(("sent", "recorded"), [(None, None), ("../etc/passwd", "invalid")])
+def test_an_absent_or_odd_scenario_is_recorded_as_such(
+    gateway: Gateway, sent: str | None, recorded: str | None
+) -> None:
+    gateway.post(headers={"x-scenario": sent} if sent is not None else None)
+    assert gateway.exchange.scenario == recorded
+
+
 def test_a_tool_call_is_recorded(gateway: Gateway) -> None:
     gateway.post()
     e = gateway.exchange

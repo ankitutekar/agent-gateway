@@ -48,3 +48,6 @@ Thumbs.db
 
 # Personal learning notes and reflections: kept local
 docs/learning/
+
+# Action logs written by the tool server in Compose (step 2.1)
+runs/

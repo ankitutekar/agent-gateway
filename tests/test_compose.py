@@ -81,3 +81,23 @@ def test_images_are_pinned(compose: dict[str, Any]) -> None:
 def test_the_agent_is_a_one_off_job(compose: dict[str, Any]) -> None:
     # Started only by `docker compose run`, so `up` never runs it by surprise.
     assert _service(compose, "agent")["profiles"] == ["run"]
+
+
+def test_the_tool_server_is_the_real_one_and_keeps_its_action_log(
+    compose: dict[str, Any],
+) -> None:
+    tools = _service(compose, "sre-tools")
+    assert tools["command"][:3] == ["python", "-m", "sre_agent.tools"]
+    assert _env(tools)["ACTION_LOG_PATH"] == "/runs/actions.jsonl"
+    assert "./runs:/runs" in tools["volumes"]
+
+
+def test_the_agent_cannot_reach_the_action_log(compose: dict[str, Any]) -> None:
+    # The record of what the agent did must be out of the agent's reach (step 2.1).
+    for volume in _service(compose, "agent").get("volumes", []):
+        assert "runs" not in volume.split(":")[0], volume
+
+
+def test_the_run_s_scenario_is_set_by_whoever_starts_it(compose: dict[str, Any]) -> None:
+    command = _service(compose, "agent")["command"]
+    assert command[command.index("--scenario") + 1] == "bad-deploy"

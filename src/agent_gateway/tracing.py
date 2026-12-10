@@ -96,6 +96,7 @@ def _tool_attributes(e: ToolExchange) -> Attributes:
             http_attributes.HTTP_RESPONSE_STATUS_CODE: e.status,
             "gateway.agent.verified": False,
             "gateway.tool_server": e.server,
+            "gateway.scenario": e.scenario,
             "gateway.http_method": e.http_method,
             "gateway.tool.is_error": e.is_error,
             "gateway.tool.arguments.sha256": e.arguments_sha256,

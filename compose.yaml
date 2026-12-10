@@ -1,5 +1,6 @@
-# The step 1.5 system on one machine: the agent, the gateway, the toy tool server and a
-# trace viewer (ADR 0011). Expects the sre-agent repo next to this one (../sre-agent).
+# The system on one machine: the agent, the gateway, the SRE tool server and a trace
+# viewer (ADR 0011; tool server from step 2.1, ADR 0012). Expects the sre-agent repo next
+# to this one (../sre-agent).
 #
 # The networks are the point. Who can reach whom:
 #
@@ -44,10 +45,20 @@ services:
   sre-tools:
     build: ../sre-agent
     image: sre-agent:dev
-    command: ["python", "scripts/toy_tool_server.py", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "sre_agent.tools", "--host", "0.0.0.0", "--port", "8000"]
     environment:
-      # DNS-rebinding protection: answer only requests addressed to this name (slice C).
+      # DNS-rebinding protection: answer only requests addressed to this name.
       - TOOL_SERVER_ALLOWED_HOSTS=sre-tools:*
+      - FIXTURES_DIR=/app/fixtures
+      # Change tools (restart_app, scale_app) record calls here instead of acting. The
+      # folder is mounted from this machine so you (and the evals, 2.3) can read it. The
+      # agent's container does NOT mount it: the agent can't read or rewrite the record
+      # of what it did.
+      - ACTION_LOG_PATH=/runs/actions.jsonl
+      # Caps (defaults shown; see sre-agent src/sre_agent/tools/settings.py):
+      # TOOL_OUTPUT_MAX_CHARS=16000, TOOL_ROWS_MAX=200, SCALE_MAX_REPLICAS=5
+    volumes:
+      - ./runs:/runs
     networks: [tools-net]
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2)"]
@@ -58,7 +69,9 @@ services:
   agent:
     build: ../sre-agent
     image: sre-agent:dev
-    command: ["python", "scripts/run_via_gateway.py"]
+    # The scenario is chosen here, by whoever starts the run; the model can't change it.
+    # Another one: docker compose run --rm agent python scripts/run_via_gateway.py --scenario memory-leak
+    command: ["python", "scripts/run_via_gateway.py", "--scenario", "bad-deploy"]
     environment:
       # No OPENROUTER_API_KEY, deliberately: the run script refuses to start if it sees one.
       - GATEWAY_URL=http://gateway:8080

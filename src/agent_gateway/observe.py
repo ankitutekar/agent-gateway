@@ -51,6 +51,7 @@ class ToolExchange(BaseModel):
 
     agent: str  # unverified label, as above
     server: str  # the tool server's name, as in the registry (e.g. "sre-tools")
+    scenario: str | None = None  # X-Scenario as the agent's code sent it: unverified (ADR 0012)
     http_method: Literal["POST", "DELETE"]
     started_ns: int  # wall-clock start, in nanoseconds since the epoch (for the span)
     traceparent: str | None = None  # the caller's trace context, so the span joins its trace

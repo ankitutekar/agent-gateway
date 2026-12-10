@@ -8,8 +8,13 @@ proxy as the model one:
 - POST (requests) and DELETE (ending a legacy session) are forwarded; GET, which opens a
   long-lived server-to-client stream, isn't supported in 1.5 (405).
 - The request body goes upstream byte for byte; a copy is parsed for the record.
-- Headers are rebuilt from an allow-list: the MCP ones and trace context. The agent's
-  Authorization never goes to a tool server (the MCP spec forbids "token passthrough").
+- Headers are rebuilt from an allow-list: the MCP ones, trace context and the run's
+  scenario (``X-Scenario``, step 2.1). The agent's Authorization never goes to a tool
+  server (the MCP spec forbids "token passthrough").
+- ``X-Scenario`` tells the SRE tool server which fixture incident a run is about. In
+  Phase 2 the agent's own code sets it and the gateway passes it on and records it,
+  unverified, like the agent label. From step 3.2/3.3 the gateway sets it from the
+  agent's verified identity instead (ADR 0012).
 - The response is read in full, with a size cap, and returned unchanged. It may be JSON
   or a short server-sent-events stream; either way the bytes are the same.
 
@@ -21,6 +26,7 @@ be fooled by a request where the two disagree.
 """
 
 import json
+import re
 import time
 from typing import Any, Literal
 
@@ -45,6 +51,8 @@ from agent_gateway.proxy_common import (
 )
 from agent_gateway.settings import Settings
 
+SCENARIO_HEADER = "x-scenario"
+_SCENARIO = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 REQUEST_HEADERS = frozenset(
@@ -58,6 +66,7 @@ REQUEST_HEADERS = frozenset(
         "last-event-id",
         "traceparent",
         "tracestate",
+        SCENARIO_HEADER,  # the run's scenario (step 2.1, ADR 0012)
     }
 )
 REQUEST_HEADER_PREFIXES = ("mcp-param-",)  # 2026-07-28: arguments mirrored into headers
@@ -115,6 +124,16 @@ def _request_fields(request: Request, body: JsonObject) -> dict[str, Any]:
     return fields
 
 
+def scenario_label(request: Request) -> str | None:
+    """The run's scenario as the agent's code declared it, for the record: None if absent,
+    "invalid" if it isn't a plain scenario name. Unverified; forwarded as sent, and the
+    tool server decides whether it knows it."""
+    value = request.headers.get(SCENARIO_HEADER)
+    if value is None:
+        return None
+    return value if _SCENARIO.fullmatch(value) else "invalid"
+
+
 def _reply_fields(message: JsonObject) -> dict[str, Any]:
     if "error" in message:
         return {"rpc_error_code": as_int(as_object(message["error"]).get("code"))}
@@ -135,6 +154,7 @@ def mcp_router(settings: Settings, http: httpx.AsyncClient, observer: Observer) 
         record: dict[str, Any] = {
             "agent": agent_label(request),
             "server": server,
+            "scenario": scenario_label(request),
             "http_method": http_method,
             "started_ns": time.time_ns(),
             **trace_context(request),
