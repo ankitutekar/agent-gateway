@@ -1,0 +1,28 @@
+# What `docker build` must not send to the builder. Secrets first: an .env file or a
+# Terraform state copied into an image layer stays readable in that image forever.
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+*.tfstate
+*.tfstate.*
+*.tfplan
+infra/
+.terraform/
+
+# Not needed in the image
+.git/
+.github/
+.claude/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+docs/
+tests/
+contracts/
+scripts/
+THREAT_MODEL.md
+Makefile
