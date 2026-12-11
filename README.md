@@ -23,7 +23,7 @@ make check     # lint, type check and test: what CI runs
 
 ## Run it locally (step 1.5)
 
-Needs Docker Desktop and the [`sre-agent`](https://github.com/ankitutekar/sre-agent) repo cloned next to this one. `compose.yaml` runs the gateway, a toy MCP tool server, the agent and the Aspire Dashboard (a trace viewer), on networks where the agent can reach only the gateway ([ADR 0011](docs/adr/0011-pass-through-gateway.md)).
+Needs Docker Desktop and the [`sre-agent`](https://github.com/ankitutekar/sre-agent) repo cloned next to this one. `compose.yaml` runs the gateway, the SRE tool server ([ADR 0012](docs/adr/0012-sre-tool-design.md)), the agent and the Aspire Dashboard (a trace viewer), on networks where the agent can reach only the gateway ([ADR 0011](docs/adr/0011-pass-through-gateway.md)).
 
 ```
 docker compose build
