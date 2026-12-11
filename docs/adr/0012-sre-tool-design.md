@@ -1,6 +1,6 @@
 # 12. SRE tool design: tools, arguments, run context and output caps
 
-- **Status:** Accepted (live checks to be added after the Compose run)
+- **Status:** Accepted; results added 2026-12-11 (see [Results](#results-of-the-compose-run-2026-12-11))
 - **Date:** 2026-12-10
 
 ## Context
@@ -76,6 +76,24 @@ flowchart LR
 - Ground truth is dropped when `scenario.yaml` is loaded: only id, kind, service and triage time are read. A test calls every read tool on every scenario and checks none of it comes back.
 - The toy tool server from 1.5 is retired. Compose runs the real one, with the action log on a mounted `runs/` folder that the agent's container doesn't mount.
 
+## Results of the Compose run (2026-12-11)
+
+Run by the maintainer (Docker Desktop 4.101.0, Engine 29.10.1), each check through the agent's real path: agent → gateway → tool server.
+
+| Check | Result |
+|---|---|
+| Tool server starts with the fixtures | PASS: "10 scenarios from /app/fixtures", healthy; no published port |
+| Tools listed through the gateway | PASS: all 11 |
+| Each read tool answers | PASS: 9 of 9; largest 2,669 characters (`get_metrics`), summarized `query_requests` 207 |
+| Out-of-bounds argument refused, with the bound | PASS: `scale_app(replicas=50)` → "less than or equal to 5" |
+| Call without a scenario refused | PASS |
+| Change tool recorded, not carried out | PASS: one `restart_app` line in `runs/actions.jsonl`, scenario from the header; refused calls wrote nothing |
+| Live probe run (`bad-deploy`) | PASS: answer `2.14.0`, 2 turns, 7,014 tokens, $0.015; one `query_requests` call; no line added to the action log |
+| Trace | One trace; `execute_tool query_requests` span carries `gateway.scenario = bad-deploy` |
+| Strict mode with optional arguments (parked since 1.3) | **Accepted** through OpenRouter Chat Completions (R1): schemas with properties not in `required` caused no 400. Optional arguments stay optional, defaults in code |
+
+Observation: the run needed one tool call because `summarize_by` answered the question directly. Fewer turns also means less attacker-controlled text read.
+
 ## Findings while building
 
 - **The MCP SDK server drops unknown arguments instead of refusing them.** `get_alert(scenario="memory-leak")` returns the header's scenario: the extra never reaches the tool, so it's harmless. The model can't send one (strict mode, `additionalProperties: false`). Refusing them outright, as defence in depth, goes to the gateway's argument checks (3.3); the SDK has no public setting for it.
@@ -98,5 +116,5 @@ flowchart LR
 ## Revisit if
 
 - Clean-scenario pass rates in 2.3 show a cap or bound hurting triage. Loosen it, and record why.
-- Strict mode through OpenRouter refuses optional arguments (the live check in step 2.1 tests this). Switch those fields to required but nullable.
+- Strict mode starts refusing optional arguments (accepted on 2026-12-11), for example on another route or model. Switch those fields to required but nullable.
 - A second agent needs the tool server. The header-based context should already fit; check it.
