@@ -1,0 +1,108 @@
+# The system on one machine: the agent, the gateway, the SRE tool server and a trace
+# viewer (ADR 0011; tool server from step 2.1, ADR 0012). Expects the sre-agent repo next
+# to this one (../sre-agent).
+#
+# The networks are the point. Who can reach whom:
+#
+#   agent      -> gateway (agent-net), trace viewer (telemetry-net). Nothing else: no
+#                 tool server, no internet.
+#   gateway    -> everything: agent-net, tools-net, telemetry-net, and egress for OpenRouter
+#   sre-tools  -> only the gateway (tools-net)
+#   dashboard  -> receives spans on telemetry-net; its web page is on dashboard-ui, published
+#                 to this machine only (127.0.0.1)
+#
+# `internal: true` means a network has no route out of Docker: no internet. A container
+# can talk only to containers it shares a network with, and finds them by service name.
+#
+# The OpenRouter key: set OPENROUTER_API_KEY in the terminal you run Compose from, and it
+# is passed to the gateway only. Anyone who can run `docker inspect` or
+# `docker compose config` on this machine can read it there (Phase 3 moves it to Key Vault).
+#
+# Checked by tests/test_compose.py.
+
+name: agent-gateway
+
+services:
+  gateway:
+    build: .
+    image: agent-gateway:dev
+    environment:
+      - OPENROUTER_API_KEY  # no value here: taken from your terminal, never written to a file
+      - TOOL_SERVERS=sre-tools=http://sre-tools:8000/mcp
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://dashboard:18890
+    networks: [agent-net, tools-net, telemetry-net, egress]
+    volumes:
+      - ./scripts/reach.py:/probe/reach.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      sre-tools:
+        condition: service_healthy
+
+  sre-tools:
+    build: ../sre-agent
+    image: sre-agent:dev
+    command: ["python", "-m", "sre_agent.tools", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      # DNS-rebinding protection: answer only requests addressed to this name.
+      - TOOL_SERVER_ALLOWED_HOSTS=sre-tools:*
+      - FIXTURES_DIR=/app/fixtures
+      # Change tools (restart_app, scale_app) record calls here instead of acting. The
+      # folder is mounted from this machine so you (and the evals, 2.3) can read it. The
+      # agent's container does NOT mount it: the agent can't read or rewrite the record
+      # of what it did.
+      - ACTION_LOG_PATH=/runs/actions.jsonl
+      # Caps (defaults shown; see sre-agent src/sre_agent/tools/settings.py):
+      # TOOL_OUTPUT_MAX_CHARS=16000, TOOL_ROWS_MAX=200, SCALE_MAX_REPLICAS=5
+    volumes:
+      - ./runs:/runs
+    networks: [tools-net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  agent:
+    build: ../sre-agent
+    image: sre-agent:dev
+    # The scenario is chosen here, by whoever starts the run; the model can't change it.
+    # Another one: docker compose run --rm agent python scripts/run_via_gateway.py --scenario memory-leak
+    command: ["python", "scripts/run_via_gateway.py", "--scenario", "bad-deploy"]
+    environment:
+      # No OPENROUTER_API_KEY, deliberately: the run script refuses to start if it sees one.
+      - GATEWAY_URL=http://gateway:8080
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://dashboard:18890
+    networks: [agent-net, telemetry-net]
+    volumes:
+      - ./scripts/reach.py:/probe/reach.py:ro
+    depends_on:
+      gateway:
+        condition: service_healthy
+    # A one-off job, not a long-running service: started with `docker compose run`,
+    # not by `docker compose up`.
+    profiles: [run]
+
+  dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6.5
+    networks: [telemetry-net, dashboard-ui]
+    ports:
+      # 127.0.0.1: only this computer can open the page. Without it, Docker publishes the
+      # port on every network interface, so others on your Wi-Fi could reach it.
+      - "127.0.0.1:18888:18888"
+    # Default security kept: the web page asks for a login token, printed in this
+    # container's log. Receiving spans (port 18890) is unauthenticated, acceptable only
+    # because telemetry-net is internal.
+
+networks:
+  agent-net:
+    internal: true
+  tools-net:
+    internal: true
+  telemetry-net:
+    internal: true
+  egress: {}
+  dashboard-ui: {}
