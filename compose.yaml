@@ -29,6 +29,9 @@ services:
     environment:
       - OPENROUTER_API_KEY  # no value here: taken from your terminal, never written to a file
       - TOOL_SERVERS=sre-tools=http://sre-tools:8000/mcp
+      # The tools the agent may see and call (ADR 0014): the nine read tools. restart_app and
+      # scale_app are left out until approvals arrive in step 5.3.
+      - TOOL_ALLOW=sre-tools=query_requests,query_dependencies,query_traces,get_metrics,list_recent_deploys,list_runbooks,get_runbook,get_alert,get_ticket
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://dashboard:18890
     networks: [agent-net, tools-net, telemetry-net, egress]
     volumes:

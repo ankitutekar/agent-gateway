@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 import yaml
 
+from agent_gateway.settings import parse_tool_allow
+
 COMPOSE = Path(__file__).parent.parent / "compose.yaml"
 
 
@@ -63,6 +65,14 @@ def test_the_gateway_knows_the_tool_server_by_its_service_name(compose: dict[str
     assert servers == "sre-tools=http://sre-tools:8000/mcp"
     allowed = _env(_service(compose, "sre-tools"))["TOOL_SERVER_ALLOWED_HOSTS"]
     assert allowed == "sre-tools:*"  # the name the gateway uses, and only that
+
+
+def test_the_agent_gets_no_change_tools(compose: dict[str, Any]) -> None:
+    # ADR 0014: propose now, act with approval from 5.3. The read tools only.
+    allow = parse_tool_allow(_env(_service(compose, "gateway"))["TOOL_ALLOW"] or "")
+    assert set(allow) == {"sre-tools"}
+    assert len(allow["sre-tools"]) == 9
+    assert not allow["sre-tools"] & {"restart_app", "scale_app"}
 
 
 def test_published_ports_are_local_only(compose: dict[str, Any]) -> None:

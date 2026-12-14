@@ -78,6 +78,7 @@ class Traced:
         settings = Settings(
             openrouter_api_key=SecretStr("sk-or-v1-fake"),
             tool_servers={"toy-tools": "http://127.0.0.1:8000/mcp"},
+            tool_allow={"toy-tools": frozenset({"get_service_status", "get_owner"})},
         )
         app = create_app(
             settings,

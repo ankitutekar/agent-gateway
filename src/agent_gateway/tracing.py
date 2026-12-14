@@ -102,6 +102,7 @@ def _tool_attributes(e: ToolExchange) -> Attributes:
             "gateway.tool.arguments.sha256": e.arguments_sha256,
             "gateway.jsonrpc.error_code": e.rpc_error_code,
             "gateway.header_mismatch": e.header_mismatch,
+            "gateway.tools_hidden": e.tools_hidden,
             "gateway.request.sha256": e.request_sha256 or None,
             "gateway.response.sha256": e.response_sha256,
             "gateway.parsed": e.parsed,
