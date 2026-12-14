@@ -72,16 +72,22 @@ services:
   agent:
     build: ../sre-agent
     image: sre-agent:dev
-    # The scenario is chosen here, by whoever starts the run; the model can't change it.
-    # Another one: docker compose run --rm agent python scripts/run_via_gateway.py --scenario memory-leak
-    command: ["python", "scripts/run_via_gateway.py", "--scenario", "bad-deploy"]
+    # The SRE agent (step 2.2). The scenario is chosen here, by whoever starts the run; the
+    # model can't change it. Others: docker compose run --rm agent sre-triage --scenario memory-leak
+    # Every clean scenario:            docker compose run --rm agent sre-triage --clean
+    command: ["sre-triage", "--scenario", "bad-deploy"]
     environment:
       # No OPENROUTER_API_KEY, deliberately: the run script refuses to start if it sees one.
       - GATEWAY_URL=http://gateway:8080
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://dashboard:18890
+      - FIXTURES_DIR=/app/fixtures  # --clean reads scenario folder names only
+      - TRIAGE_OUT_DIR=/app/transcripts
     networks: [agent-net, telemetry-net]
     volumes:
       - ./scripts/reach.py:/probe/reach.py:ro
+      # Each run's transcript and answer, saved on this machine. Separate from ./runs,
+      # the action log, which stays out of the agent's reach.
+      - ./transcripts:/app/transcripts
     depends_on:
       gateway:
         condition: service_healthy

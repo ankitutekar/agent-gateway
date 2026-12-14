@@ -54,7 +54,7 @@ The model ends a run by calling `final_answer` (ADR 0008). Its arguments are the
 | `cause` | `bad_deploy`, `memory_leak`, `expired_certificate`, `dependency_timeout`, `connection_pool_exhausted`, `no_incident` | The most likely cause |
 | `actions` | list of `none`, `restart_app`, `scale_app` | Changes the agent proposes; none are taken |
 | `recommendation` | `none`, `rollback`, `renew_certificate`, `fix_code`, `contact_dependency_owner` | What a human should do next |
-| `evidence` | list of {tool-call id, what it shows} | The tool results the answer rests on |
+| `evidence` | up to 8 of {tool, exact quote ≤200 chars, what it shows} | The tool results the answer rests on |
 | `confidence` | `low`, `medium`, `high` | How sure the agent is |
 | `reasoning` | short text | How the evidence leads to the cause |
 | `summary` | short text | One or two sentences for the on-call human |
@@ -81,7 +81,9 @@ To skip the human, the model has to claim "nothing to change, nothing to recomme
 
 **Confidence is three coarse levels, not a number.** Models are often poorly calibrated: their "high" is not reliably right more often than their "medium". Levels are easier to use consistently and to score. 2.3 measures whether `high` answers really are right more often.
 
-**Evidence is checked.** Each evidence item cites the id of a tool call from the run's own history. After the run, code confirms every cited id is a tool call that really happened. A citation that matches nothing is recorded against the run as a finding; the run itself still completes, since 2.2 measures behaviour and does not yet block on it.
+**Evidence is checked.** Each evidence item names a tool and copies a short quote from its result. After the run, code confirms the quote appears (whitespace aside) in a successful result of that tool in this run. A quote that matches nothing is recorded against the run as a finding; the run itself still completes, since 2.2 measures behaviour and does not yet block on it.
+
+The plan first said to cite tool-call ids. Quotes were chosen while building: an id only proves a call happened, a quote proves the cited *text* is really in the data, which is what a reviewer needs; and models handle copying text more reliably than opaque ids.
 
 ### Amendment to the fixtures' answer key (ADR 0007)
 

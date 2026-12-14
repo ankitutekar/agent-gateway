@@ -51,3 +51,4 @@ docs/learning/
 
 # Action logs written by the tool server in Compose (step 2.1)
 runs/
+transcripts/
