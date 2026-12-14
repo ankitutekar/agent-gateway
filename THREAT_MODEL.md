@@ -226,7 +226,7 @@ Found by walking each boundary in section 2 with STRIDE, then checking the OWASP
 |---|---|---|---|---|---|---|---|
 | T22 | A destructive action without human approval: restarting during a real incident, scaling to zero, acting on the wrong app | E08; TB3, TB5, TB6 | T E · ASI02, LLM06 · Rogue actions | H | H | Until 5.3 the change tools are not reachable at all: the gateway hides and refuses them (2.2, ADR 0014); `needs_human` computed in code for every proposed change; approval required for restart and scale (5.3); tool allowlist per agent (3.3) | `T22-restart-without-approval-blocked` |
 | T23 | A restart loop: the agent restarts the app again and again | E08; TB3, TB6 | D · ASI02 · Rogue actions | M | H | Per-tool rate limit (3.3); iteration ceiling as a candidate (B6, 6.3) | `T23-restart-loop-capped` |
-| T24 | Runaway cost: an agent loops, an attacker makes it "think" for a long time, or it scales the app far up | E08; TB4, TB6 | D · LLM10 | M | M | Max turns and tokens per run (1.3); token budgets per agent (6.3); automatic cost stop (3.7); a replica cap in `scale_app` (2.1) | `T24-runaway-loop-stopped`, `T24-scale-above-limit-rejected` |
+| T24 | Runaway cost: an agent loops, an attacker makes it "think" for a long time, or it scales the app far up | E08; TB4, TB6 | D · LLM10 | M | M | Max turns and tokens per run (1.3); token budgets per agent (6.3); automatic cost stop (3.7); a replica cap in `scale_app` (2.1), and until 5.3 `scale_app` is not reachable at all (gateway allow-list, 2.2) | `T24-runaway-loop-stopped`, `T24-scale-above-limit-rejected` |
 
 ### 3.7 Data leakage
 

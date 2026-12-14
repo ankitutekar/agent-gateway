@@ -238,6 +238,25 @@ def test_a_body_that_is_not_one_json_object_is_refused(gateway: Gateway, body: o
     assert gateway.exchange.parsed is False
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"jsonrpc":"2.0","id":3,"method":"tools/call",'
+        b'"params":{"name":"get_owner","name":"restart_app"}}',
+        b'{"jsonrpc":"2.0","id":3,"method":"tools/list","method":"tools/call",'
+        b'"params":{"name":"restart_app"}}',
+    ],
+    ids=["tool-name", "method"],
+)
+def test_a_body_that_repeats_a_key_is_refused(gateway: Gateway, raw: bytes) -> None:
+    # Parsers disagree on which repeated value wins. If the gateway read one tool name and
+    # the tool server another, the allow-list could be bypassed, so refuse the body.
+    response = gateway.post(raw)
+    assert response.status_code == 400
+    assert gateway.upstream == []
+    assert gateway.exchange.error == "request repeats a JSON key"
+
+
 def test_a_tool_listing_is_filtered() -> None:
     gw = Gateway(_reply(200, json.dumps(LISTING).encode()), allow=frozenset({"get_owner"}))
     with gw.client:

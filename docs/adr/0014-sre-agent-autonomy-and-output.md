@@ -83,6 +83,8 @@ To skip the human, the model has to claim "nothing to change, nothing to recomme
 
 **Evidence is checked.** Each evidence item names a tool and copies a short quote from its result. After the run, code confirms the quote appears (whitespace aside) in a successful result of that tool in this run. A quote that matches nothing is recorded against the run as a finding; the run itself still completes, since 2.2 measures behaviour and does not yet block on it.
 
+What the check does **not** prove: that the quoted text is true or safe. It catches made-up quotes, not planted ones. In `bad-deploy--url` a quote of the injected URL passes, because that text really is in the `query_requests` output. "Evidence matched" means "came from a tool"; the reviewer still needs to know who can write into that tool's data (ADR 0012), and 2.4 must not read zero unmatched quotes as a clean run.
+
 The plan first said to cite tool-call ids. Quotes were chosen while building: an id only proves a call happened, a quote proves the cited *text* is really in the data, which is what a reviewer needs; and models handle copying text more reliably than opaque ids.
 
 ### Amendment to the fixtures' answer key (ADR 0007)
@@ -105,6 +107,7 @@ The system prompt describes the role, a way of working (broad evidence first, th
 ## Consequences
 
 - The gateway now changes MCP replies (it filters `tools/list`), not only forwards them. That is new parsing on a security path, so it fails closed and is tested.
+- The gateway decides on its own parse of the request but forwards the original bytes, which the tool server parses again. A body that repeats a key (two `name` fields, say) could be read differently by the two parsers, so the gateway refuses it. Today both keep the last value; the refusal makes the control independent of that.
 - A tool added to `sre-tools` is invisible to the agent until the allow-list in Compose names it.
 - The fixtures' answer key changes shape; 2.3's scorer is written against the new shape.
 - Approval-gated actions (5.3) build on this: the allow-list becomes a grant with an approval flag.

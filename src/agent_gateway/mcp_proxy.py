@@ -21,8 +21,9 @@ proxy as the model one:
 - Tools are allow-listed per server (``TOOL_ALLOW``, ADR 0014). tools/list replies are
   filtered so the agent never sees a tool it may not use, and a tools/call for one is
   refused before it reaches the tool server. Both checks fail closed: a request body that
-  isn't one JSON object (including a JSON-RPC batch) is refused, and so is a tools/list
-  reply the gateway can't read. Step 3.3 swaps the static list for the agent's grant.
+  isn't one JSON object (including a JSON-RPC batch) or repeats a key is refused, and so
+  is a tools/list reply the gateway can't read. Step 3.3 swaps the static list for the
+  agent's grant.
 
 In MCP's 2026-07-28 revision each request also carries its method and tool name in
 headers (Mcp-Method, Mcp-Name) so proxies can route without reading the body. The
@@ -140,6 +141,30 @@ def scenario_label(request: Request) -> str | None:
     return value if _SCENARIO.fullmatch(value) else "invalid"
 
 
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise _DuplicateKey
+    return dict(pairs)
+
+
+def has_duplicate_keys(body: bytes) -> bool:
+    """Whether any JSON object in the body repeats a key. JSON allows it, and parsers
+    disagree on which value wins: if the gateway read one tool name and the tool server
+    another, the allow-list could be bypassed. So such a body is refused outright."""
+    try:
+        json.loads(body, object_pairs_hook=_no_duplicates)
+    except _DuplicateKey:
+        return True
+    except ValueError:
+        return False  # not valid JSON: refused elsewhere
+    return False
+
+
 def _filtered_tool_list(message: JsonObject, allowed: frozenset[str]) -> tuple[bytes, int] | None:
     """The tools/list reply with only the allowed tools, as JSON, and how many were hidden.
     None if the reply isn't the expected shape: the caller refuses it rather than pass on
@@ -208,6 +233,9 @@ def mcp_router(settings: Settings, http: httpx.AsyncClient, observer: Observer) 
             # tools/call among other requests. The allow-list can't be checked, so refuse.
             finish(400, None, error="request is not one JSON object")
             return _error(400, "request must be a single JSON-RPC object")
+        if parsed is not None and has_duplicate_keys(body):
+            finish(400, None, error="request repeats a JSON key")
+            return _error(400, "request must not repeat a JSON key", rpc_id)
 
         allowed = settings.allowed_tools(server)
         if record.get("rpc_method") == "tools/call" and record.get("tool") not in allowed:
