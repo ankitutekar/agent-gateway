@@ -161,7 +161,9 @@ def has_duplicate_keys(body: bytes) -> bool:
     except _DuplicateKey:
         return True
     except ValueError:
-        return False  # not valid JSON: refused elsewhere
+        # The gateway's own parser accepted the body but this one didn't: the two disagree,
+        # which is exactly the risk. Refuse rather than assume (fail closed by construction).
+        return True
     return False
 
 

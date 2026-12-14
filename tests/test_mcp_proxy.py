@@ -16,7 +16,7 @@ from mcp.types import TextContent
 from pydantic import SecretStr
 
 from agent_gateway.app import create_app
-from agent_gateway.mcp_proxy import MAX_RESPONSE_BYTES
+from agent_gateway.mcp_proxy import MAX_RESPONSE_BYTES, has_duplicate_keys
 from agent_gateway.observe import RecordingObserver, ToolExchange
 from agent_gateway.proxy_common import canonical_hash
 from agent_gateway.settings import Settings, parse_tool_allow, parse_tool_servers
@@ -255,6 +255,13 @@ def test_a_body_that_repeats_a_key_is_refused(gateway: Gateway, raw: bytes) -> N
     assert response.status_code == 400
     assert gateway.upstream == []
     assert gateway.exchange.error == "request repeats a JSON key"
+
+
+def test_a_body_the_second_parser_rejects_counts_as_ambiguous() -> None:
+    # Only reached for bodies the gateway's parser already accepted; if the stdlib parser
+    # then disagrees, the body is ambiguous and must be refused, not waved through.
+    assert has_duplicate_keys(b"not json") is True
+    assert has_duplicate_keys(b'{"a": 1, "b": {"a": 2}}') is False
 
 
 def test_a_tool_listing_is_filtered() -> None:
