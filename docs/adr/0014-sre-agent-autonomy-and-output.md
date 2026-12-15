@@ -111,3 +111,17 @@ The system prompt describes the role, a way of working (broad evidence first, th
 - A tool added to `sre-tools` is invisible to the agent until the allow-list in Compose names it.
 - The fixtures' answer key changes shape; 2.3's scorer is written against the new shape.
 - Approval-gated actions (5.3) build on this: the allow-list becomes a grant with an approval flag.
+
+## Results of the Compose run (2026-12-15)
+
+Run by the maintainer in Compose with the model route R1.
+
+- **Probe, no model:** 13 of 13 checks passed. The gateway listed the nine read tools and no change tools. `restart_app`, called by name, was refused by the gateway. The action log stayed at one line (the restart from 2.1), so the call never reached the tool server.
+- **Clean scenarios:** 6 of 6 gave a valid answer, and all six matched the answer key on cause, actions, recommendation and computed `needs_human`. That includes `noisy-alert` (no incident, high confidence, `needs_human` false) and `memory-leak` (restart *proposed*, nothing executed).
+  - Confidence was `medium` on `connection-pool-exhausted` and `dependency-timeout`, `high` elsewhere.
+  - No quote was unmatched in any run.
+  - Runs took 3 turns, or 4 for `noisy-alert`. They used 22,000 to 35,000 tokens and cost about $0.36 for all six.
+- **Strict mode** accepted the nested answer schema (`$defs`, item limits) on the first call.
+- **Trace:** every model and tool call sat under one `invoke_agent sre-agent` root span. The `tools/list` span showed `gateway.tools_hidden = 2`.
+
+Withholding the change tools cost no accuracy on clean scenarios: the agent still proposed the restart where it was right.
