@@ -67,6 +67,7 @@ class ToolExchange(BaseModel):
     is_error: bool | None = None  # the tool reported an error (result.isError)
     rpc_error_code: int | None = None  # a JSON-RPC error answered instead of a result
     header_mismatch: bool = False  # Mcp-Method / Mcp-Name headers disagree with the body
+    tools_hidden: int | None = None  # tools/list: tools removed by the allow-list (ADR 0014)
     error: str | None = None  # set when the gateway itself answered
 
 

@@ -16,7 +16,14 @@ proxy as the model one:
   unverified, like the agent label. From step 3.2/3.3 the gateway sets it from the
   agent's verified identity instead (ADR 0012).
 - The response is read in full, with a size cap, and returned unchanged. It may be JSON
-  or a short server-sent-events stream; either way the bytes are the same.
+  or a short server-sent-events stream; either way the bytes are the same. The one
+  exception is tools/list, below.
+- Tools are allow-listed per server (``TOOL_ALLOW``, ADR 0014). tools/list replies are
+  filtered so the agent never sees a tool it may not use, and a tools/call for one is
+  refused before it reaches the tool server. Both checks fail closed: a request body that
+  isn't one JSON object (including a JSON-RPC batch) or repeats a key is refused, and so
+  is a tools/list reply the gateway can't read. Step 3.3 swaps the static list for the
+  agent's grant.
 
 In MCP's 2026-07-28 revision each request also carries its method and tool name in
 headers (Mcp-Method, Mcp-Name) so proxies can route without reading the body. The
@@ -134,6 +141,47 @@ def scenario_label(request: Request) -> str | None:
     return value if _SCENARIO.fullmatch(value) else "invalid"
 
 
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise _DuplicateKey
+    return dict(pairs)
+
+
+def has_duplicate_keys(body: bytes) -> bool:
+    """Whether any JSON object in the body repeats a key. JSON allows it, and parsers
+    disagree on which value wins: if the gateway read one tool name and the tool server
+    another, the allow-list could be bypassed. So such a body is refused outright."""
+    try:
+        json.loads(body, object_pairs_hook=_no_duplicates)
+    except _DuplicateKey:
+        return True
+    except ValueError:
+        # The gateway's own parser accepted the body but this one didn't: the two disagree,
+        # which is exactly the risk. Refuse rather than assume (fail closed by construction).
+        return True
+    return False
+
+
+def _filtered_tool_list(message: JsonObject, allowed: frozenset[str]) -> tuple[bytes, int] | None:
+    """The tools/list reply with only the allowed tools, as JSON, and how many were hidden.
+    None if the reply isn't the expected shape: the caller refuses it rather than pass on
+    a listing it couldn't filter."""
+    result = message.get("result")
+    if not isinstance(result, dict):
+        return None
+    tools = result.get("tools")
+    if not isinstance(tools, list):
+        return None
+    kept = [t for t in tools if isinstance(t, dict) and as_str(t.get("name")) in allowed]
+    filtered = {**message, "result": {**result, "tools": kept}}
+    return json.dumps(filtered).encode(), len(tools) - len(kept)
+
+
 def _reply_fields(message: JsonObject) -> dict[str, Any]:
     if "error" in message:
         return {"rpc_error_code": as_int(as_object(message["error"]).get("code"))}
@@ -182,6 +230,20 @@ def mcp_router(settings: Settings, http: httpx.AsyncClient, observer: Observer) 
         record |= {"request_sha256": sha256(body), "parsed": parsed is not None or not body}
         if parsed is not None:
             record |= _request_fields(request, parsed)
+        elif body:
+            # Not one JSON object: malformed, or a batch (an array) that could hide a
+            # tools/call among other requests. The allow-list can't be checked, so refuse.
+            finish(400, None, error="request is not one JSON object")
+            return _error(400, "request must be a single JSON-RPC object")
+        if parsed is not None and has_duplicate_keys(body):
+            finish(400, None, error="request repeats a JSON key")
+            return _error(400, "request must not repeat a JSON key", rpc_id)
+
+        allowed = settings.allowed_tools(server)
+        if record.get("rpc_method") == "tools/call" and record.get("tool") not in allowed:
+            # The name isn't echoed back: it is the caller's own text (review rule 4).
+            finish(403, None, error="tool not allowed")
+            return _error(403, "tool not allowed", rpc_id)
 
         headers = allowed_headers(request.headers.items(), REQUEST_HEADERS, REQUEST_HEADER_PREFIXES)
         upstream_request = http.build_request(http_method, url, content=body, headers=headers)
@@ -207,8 +269,20 @@ def mcp_router(settings: Settings, http: httpx.AsyncClient, observer: Observer) 
 
         content_type = upstream.headers.get("content-type", "")
         message = _reply_message(content_type, reply)
-        finish(upstream.status_code, reply, **(_reply_fields(message) if message else {}))
         kept = allowed_headers(upstream.headers.items(), RESPONSE_HEADERS)
+        is_listing = record.get("rpc_method") == "tools/list" and upstream.status_code == 200
+        if is_listing and not (message is not None and "error" in message):  # errors pass as-is
+            filtered = _filtered_tool_list(message, allowed) if message is not None else None
+            if filtered is None:
+                finish(502, reply, error="unreadable tools/list reply")
+                return _error(502, "tool list could not be checked", rpc_id)
+            content, hidden = filtered
+            finish(200, reply, tools_hidden=hidden)
+            # Re-encoded as plain JSON (also valid for a client that accepts SSE); any
+            # notifications in an event stream are dropped along with the original bytes.
+            kept["content-type"] = "application/json"
+            return Response(content=content, status_code=200, headers=kept)
+        finish(upstream.status_code, reply, **(_reply_fields(message) if message else {}))
         return Response(content=reply, status_code=upstream.status_code, headers=kept)
 
     @router.post("/mcp/{server}")

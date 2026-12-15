@@ -16,10 +16,10 @@ from mcp.types import TextContent
 from pydantic import SecretStr
 
 from agent_gateway.app import create_app
-from agent_gateway.mcp_proxy import MAX_RESPONSE_BYTES
+from agent_gateway.mcp_proxy import MAX_RESPONSE_BYTES, has_duplicate_keys
 from agent_gateway.observe import RecordingObserver, ToolExchange
 from agent_gateway.proxy_common import canonical_hash
-from agent_gateway.settings import Settings, parse_tool_servers
+from agent_gateway.settings import Settings, parse_tool_allow, parse_tool_servers
 from mcp_toy import toy_server
 
 KEY = "sk-or-v1-test-gateway-key-not-real-0123"  # fake
@@ -37,18 +37,24 @@ RESULT = {
     "result": {"content": [{"type": "text", "text": "team-payments"}], "isError": False},
 }
 
+TOY_TOOLS = frozenset({"get_service_status", "get_owner"})  # both of the toy server's tools
+
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
-def _settings(url: str = TOY_URL) -> Settings:
-    return Settings(openrouter_api_key=SecretStr(KEY), tool_servers={"toy-tools": url})
+def _settings(url: str = TOY_URL, allow: frozenset[str] | None = TOY_TOOLS) -> Settings:
+    return Settings(
+        openrouter_api_key=SecretStr(KEY),
+        tool_servers={"toy-tools": url},
+        tool_allow={} if allow is None else {"toy-tools": allow},
+    )
 
 
 # --- Unit tests: a fake tool server ---
 
 
 class Gateway:
-    def __init__(self, handler: Handler) -> None:
+    def __init__(self, handler: Handler, allow: frozenset[str] | None = TOY_TOOLS) -> None:
         self.upstream: list[httpx.Request] = []
         self.observer = RecordingObserver()
 
@@ -58,7 +64,9 @@ class Gateway:
             return handler(request)
 
         app = create_app(
-            _settings(), observer=self.observer, mcp_transport=httpx.MockTransport(capture)
+            _settings(allow=allow),
+            observer=self.observer,
+            mcp_transport=httpx.MockTransport(capture),
         )
         self.client: httpx2.Client = TestClient(app)
 
@@ -171,11 +179,152 @@ def test_records_hold_no_arguments_or_results(gateway: Gateway) -> None:
 
 
 def test_a_header_body_mismatch_is_marked(gateway: Gateway) -> None:
-    # The headers say get_owner; the body, which the server acts on, says restart_app.
+    # The headers say get_owner (allowed); the body, which the server acts on, says
+    # restart_app (not allowed). The gateway decides on the body, so the call is refused.
     body = dict(CALL, params={"name": "restart_app", "arguments": {"app": "target-app"}})
-    gateway.post(body, headers={"mcp-method": "tools/call", "mcp-name": "get_owner"})
+    response = gateway.post(body, headers={"mcp-method": "tools/call", "mcp-name": "get_owner"})
     assert gateway.exchange.tool == "restart_app"  # the record follows the body
     assert gateway.exchange.header_mismatch is True
+    assert response.status_code == 403 and gateway.upstream == []
+
+
+# --- The tool allow-list (ADR 0014) ---
+
+LISTING: dict[str, Any] = {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+        "tools": [
+            {"name": "get_owner", "inputSchema": {"type": "object"}},
+            {"name": "restart_app", "inputSchema": {"type": "object"}},
+        ],
+        "nextCursor": "page-2",
+    },
+}
+LIST: dict[str, Any] = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+
+
+def test_a_tool_not_on_the_list_is_refused_before_the_tool_server(gateway: Gateway) -> None:
+    body = dict(CALL, params={"name": "restart_app", "arguments": {}})
+    response = gateway.post(body)
+    assert response.status_code == 403
+    assert response.json()["id"] == 3  # answers the agent's request, as a JSON-RPC error
+    assert response.json()["error"]["message"] == "gateway: tool not allowed"
+    assert gateway.upstream == []
+    assert (gateway.exchange.tool, gateway.exchange.error) == ("restart_app", "tool not allowed")
+
+
+def test_a_server_without_an_allow_list_allows_no_tools() -> None:
+    gw = Gateway(_reply(200, json.dumps(RESULT).encode()), allow=None)
+    with gw.client:
+        assert gw.post().status_code == 403
+    assert gw.upstream == []
+
+
+def test_other_methods_are_not_affected(gateway: Gateway) -> None:
+    ping: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}
+    assert gateway.post(ping).status_code == 200
+    assert len(gateway.upstream) == 1
+
+
+@pytest.mark.parametrize(
+    "body", [[CALL], b"not json", b'"a string"'], ids=["batch", "not-json", "not-an-object"]
+)
+def test_a_body_that_is_not_one_json_object_is_refused(gateway: Gateway, body: object) -> None:
+    raw = json.dumps(body).encode() if isinstance(body, list) else body
+    response = gateway.post(raw)
+    assert response.status_code == 400
+    assert gateway.upstream == []
+    assert gateway.exchange.parsed is False
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"jsonrpc":"2.0","id":3,"method":"tools/call",'
+        b'"params":{"name":"get_owner","name":"restart_app"}}',
+        b'{"jsonrpc":"2.0","id":3,"method":"tools/list","method":"tools/call",'
+        b'"params":{"name":"restart_app"}}',
+    ],
+    ids=["tool-name", "method"],
+)
+def test_a_body_that_repeats_a_key_is_refused(gateway: Gateway, raw: bytes) -> None:
+    # Parsers disagree on which repeated value wins. If the gateway read one tool name and
+    # the tool server another, the allow-list could be bypassed, so refuse the body.
+    response = gateway.post(raw)
+    assert response.status_code == 400
+    assert gateway.upstream == []
+    assert gateway.exchange.error == "request repeats a JSON key"
+
+
+def test_a_body_the_second_parser_rejects_counts_as_ambiguous() -> None:
+    # Only reached for bodies the gateway's parser already accepted; if the stdlib parser
+    # then disagrees, the body is ambiguous and must be refused, not waved through.
+    assert has_duplicate_keys(b"not json") is True
+    assert has_duplicate_keys(b'{"a": 1, "b": {"a": 2}}') is False
+
+
+def test_a_tool_listing_is_filtered() -> None:
+    gw = Gateway(_reply(200, json.dumps(LISTING).encode()), allow=frozenset({"get_owner"}))
+    with gw.client:
+        response = gw.post(LIST)
+    reply = response.json()
+    assert [t["name"] for t in reply["result"]["tools"]] == ["get_owner"]
+    assert reply["result"]["nextCursor"] == "page-2"  # the rest of the reply is kept
+    assert reply["id"] == 2
+    assert gw.exchange.tools_hidden == 1
+
+
+def test_an_event_stream_listing_is_filtered_and_returned_as_json() -> None:
+    sse = f"event: message\ndata: {json.dumps(LISTING)}\n\n".encode()
+    gw = Gateway(_reply(200, sse, "text/event-stream"), allow=frozenset({"get_owner"}))
+    with gw.client:
+        response = gw.post(LIST)
+    assert response.headers["content-type"] == "application/json"
+    assert [t["name"] for t in response.json()["result"]["tools"]] == ["get_owner"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [b"garbage", json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": "x"}}).encode()],
+    ids=["not-json", "tools-not-a-list"],
+)
+def test_a_listing_that_cannot_be_checked_is_refused(reply: bytes) -> None:
+    gw = Gateway(_reply(200, reply))
+    with gw.client:
+        response = gw.post(LIST)
+    assert response.status_code == 502
+    assert b"restart_app" not in response.content
+    assert gw.exchange.error == "unreadable tools/list reply"
+
+
+def test_a_listing_error_passes_unchanged() -> None:
+    error = json.dumps({"jsonrpc": "2.0", "id": 2, "error": {"code": -32601, "message": "no"}})
+    gw = Gateway(_reply(200, error.encode()))
+    with gw.client:
+        response = gw.post(LIST)
+    assert response.content == error.encode()
+    assert gw.exchange.rpc_error_code == -32601
+
+
+def test_the_allow_list_comes_from_settings() -> None:
+    assert parse_tool_allow("a=x, y ; b=") == {"a": frozenset({"x", "y"}), "b": frozenset()}
+    with pytest.raises(ValueError, match="server=tool"):
+        parse_tool_allow("just-a-server")
+    servers = {"t": "http://t/mcp"}
+    with pytest.raises(ValueError, match="not a configured tool server"):
+        Settings(
+            openrouter_api_key=SecretStr(KEY), tool_servers=servers, tool_allow={"u": frozenset()}
+        )
+    with pytest.raises(ValueError, match="not a valid tool name"):
+        Settings(
+            openrouter_api_key=SecretStr(KEY),
+            tool_servers=servers,
+            tool_allow={"t": frozenset({"../x"})},
+        )
+    env = {"OPENROUTER_API_KEY": KEY, "TOOL_SERVERS": "t=http://t/mcp", "TOOL_ALLOW": "t=a,b"}
+    assert Settings.from_env(env).allowed_tools("t") == frozenset({"a", "b"})
+    assert Settings.from_env(env).allowed_tools("other") == frozenset()
 
 
 def test_server_sent_event_replies_are_read() -> None:
@@ -241,12 +390,12 @@ def anyio_backend() -> str:
 
 
 async def _through_gateway(
-    mode: str, upstream_url: str = TOY_URL
+    mode: str, upstream_url: str = TOY_URL, allow: frozenset[str] = TOY_TOOLS
 ) -> tuple[list[str], str, RecordingObserver]:
     toy = toy_server()
     observer = RecordingObserver()
     gateway = create_app(
-        _settings(upstream_url),
+        _settings(upstream_url, allow),
         observer=observer,
         mcp_transport=httpx.ASGITransport(app=toy.streamable_http_app()),
     )
@@ -275,6 +424,25 @@ async def test_the_sdk_works_through_the_gateway() -> None:
 
 
 @pytest.mark.anyio
+async def test_the_sdk_sees_only_allowed_tools() -> None:
+    names, text, observer = await _through_gateway("auto", allow=frozenset({"get_owner"}))
+    assert names == ["get_owner"]
+    assert text == "team-payments"
+    listing = next(e for e in observer.tool_exchanges if e.rpc_method == "tools/list")
+    assert listing.tools_hidden == 1
+
+
+@pytest.mark.anyio
+async def test_a_hidden_tool_called_by_name_is_refused() -> None:
+    # Agent code that never looked at the listing calls the hidden tool directly.
+    response, record = await _raw_call(
+        _call("get_service_status"), mcp_name="get_service_status", allow=frozenset({"get_owner"})
+    )
+    assert response.status_code == 403
+    assert (record.tool, record.error) == ("get_service_status", "tool not allowed")
+
+
+@pytest.mark.anyio
 async def test_legacy_sessions_work_through_the_gateway() -> None:
     # Pre-2026 servers: initialize handshake, then a session ID header on every request,
     # and a DELETE to end the session. All of it must pass through.
@@ -287,13 +455,16 @@ async def test_legacy_sessions_work_through_the_gateway() -> None:
 
 
 async def _raw_call(
-    body: dict[str, Any], mcp_name: str, upstream_url: str = TOY_URL
+    body: dict[str, Any],
+    mcp_name: str,
+    upstream_url: str = TOY_URL,
+    allow: frozenset[str] = TOY_TOOLS,
 ) -> tuple[httpx2.Response, ToolExchange]:
     """One hand-built 2026-07-28 tools/call through the gateway to the real toy server."""
     toy = toy_server()
     observer = RecordingObserver()
     gateway = create_app(
-        _settings(upstream_url),
+        _settings(upstream_url, allow),
         observer=observer,
         mcp_transport=httpx.ASGITransport(app=toy.streamable_http_app()),
     )
