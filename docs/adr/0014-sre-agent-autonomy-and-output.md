@@ -29,13 +29,14 @@ In 3.3 the static list is replaced by the registry's grant for the calling agent
 
 ```mermaid
 flowchart LR
-    M["Model"] -- "tools/list, tools/call" --> A["Agent code"]
-    A --> G{"Gateway<br/>allow-list"}
-    G -- "9 read tools" --> T["Tool server"]
+    A["Agent code"] -- "model calls" --> G{"Gateway"}
+    G -- "adds the key" --> M["Model<br/>(OpenRouter)"]
+    A -- "tools/list, tools/call" --> G
+    G -- "allow-list:<br/>9 read tools" --> T["Tool server"]
     G -. "restart_app, scale_app:<br/>hidden and refused" .-> X["JSON-RPC error"]
 ```
 
-*Two locks: the model is never offered a change tool, and a call for one by name is refused anyway.*
+*Every call leaves the agent through the gateway. The model only asks for tools in its replies; the agent code makes the MCP calls. Two locks on those: the tool list the agent gets (and so offers the model) has no change tool, and a call for one by name is refused anyway.*
 
 Why an **allow-list** (name what is permitted) and not a deny-list (name what is forbidden): a tool added to the server later is refused until someone allows it. This is default deny, as in ADR 0010.
 
