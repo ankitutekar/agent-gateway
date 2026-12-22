@@ -24,8 +24,8 @@ dev = [
     "mcp==2.3.0",
     "pyright==1.1.414",
     "pytest==9.2.0",
-    "ruff==0.17.6",
-    "types-pyyaml==6.0.12.20261122",
+    "ruff==0.17.7",
+    "types-pyyaml==6.0.12.20261206",
 ]
 
 [tool.uv]
